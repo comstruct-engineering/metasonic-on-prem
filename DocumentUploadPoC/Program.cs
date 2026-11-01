@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.ServiceModel;
 using DmsFormular1.ScanviewWebservice;
 
 namespace MetasonicDocumentUploadPoC
@@ -30,6 +32,7 @@ namespace MetasonicDocumentUploadPoC
         {
             DmsEnvironment.LoadDotEnvIfPresent();
 
+            var positional = new List<string>();
             if (args != null)
             {
                 foreach (var a in args)
@@ -41,101 +44,108 @@ namespace MetasonicDocumentUploadPoC
                     {
                         Environment.SetEnvironmentVariable("DMS_WORKER_DRY_RUN", "true", EnvironmentVariableTarget.Process);
                     }
-                    else if (string.Equals(a, "--live", StringComparison.OrdinalIgnoreCase))
+                    else if (string.Equals(a, "--live", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(a, "live", StringComparison.OrdinalIgnoreCase))
                     {
                         Environment.SetEnvironmentVariable("DMS_WORKER_DRY_RUN", "false", EnvironmentVariableTarget.Process);
+                    }
+                    else
+                    {
+                        positional.Add(a);
                     }
                 }
             }
 
-            if (args.Length > 0)
+            var mode = positional.Count > 0 ? (positional[0] ?? string.Empty).ToLowerInvariant() : "worker";
+            if (mode == "worker" || mode == "dms-worker" || mode == "sync" || string.IsNullOrEmpty(mode))
             {
-                var mode = (args[0] ?? string.Empty).ToLowerInvariant();
-                if (mode == "worker" || mode == "dms-worker" || mode == "sync" || mode == "dry-run" || mode == "dryrun" || mode == "--dry-run")
-                {
-                    return DmsUploadWorker.Run();
-                }
+                return DmsUploadWorker.Run();
+            }
 
-                if (mode == "inbound" || mode == "dms-inbound")
-                {
-                    return DmsUploadWorker.RunInboundOnly();
-                }
+            if (mode == "inbound" || mode == "dms-inbound")
+            {
+                return DmsUploadWorker.RunInboundOnly();
+            }
 
-                if (mode == "outbound" || mode == "dms-outbound")
-                {
-                    return DmsUploadWorker.RunOutboundOnly();
-                }
+            if (mode == "outbound" || mode == "dms-outbound")
+            {
+                return DmsUploadWorker.RunOutboundOnly();
+            }
 
-                if (mode == "masterdata" || mode == "brz-sync")
-                {
-                    return BrzMasterDataWorker.Run();
-                }
+            if (mode == "masterdata" || mode == "brz-sync")
+            {
+                return BrzMasterDataWorker.Run();
+            }
 
-                if (mode == "db-test" || mode == "brz-test")
-                {
-                    return BrzMasterDataWorker.TestConnection();
-                }
+            if (mode == "db-test" || mode == "brz-test")
+            {
+                return BrzMasterDataWorker.TestConnection();
+            }
 
-                if (mode == "db-tables" || mode == "brz-tables")
-                {
-                    var filter = args.Length > 1 ? args[1] : null;
-                    return BrzMasterDataWorker.ListTables(filter);
-                }
+            if (mode == "db-tables" || mode == "brz-tables")
+            {
+                var filter = positional.Count > 1 ? positional[1] : null;
+                return BrzMasterDataWorker.ListTables(filter);
+            }
 
-                if (mode == "db-query" || mode == "brz-query" || mode == "brz-read")
-                {
-                    var sql = args.Length > 1 ? args[1] : null;
-                    var csvOut = args.Length > 2 ? args[2] : null;
-                    return BrzMasterDataWorker.RunQuery(sql, csvOut);
-                }
+            if (mode == "db-query" || mode == "brz-query" || mode == "brz-read")
+            {
+                var sql = positional.Count > 1 ? positional[1] : null;
+                var csvOut = positional.Count > 2 ? positional[2] : null;
+                return BrzMasterDataWorker.RunQuery(sql, csvOut);
+            }
 
-                if (mode == "dms-login" || mode == "dms-test" || mode == "login-test")
-                {
-                    return MetasonicInspectHelper.DiagnoseLogin();
-                }
+            if (mode == "dms-login" || mode == "dms-test" || mode == "login-test")
+            {
+                return MetasonicInspectHelper.DiagnoseLogin();
+            }
 
-                if (mode == "dms-find-invoices" || mode == "find-invoices" || mode == "dms-collections")
-                {
-                    return MetasonicInspectHelper.FindInvoiceCollections();
-                }
+            if (mode == "dms-find-invoices" || mode == "find-invoices" || mode == "dms-collections")
+            {
+                return MetasonicInspectHelper.FindInvoiceCollections();
+            }
 
-                if (mode == "dms-classes" || mode == "docclasses" || mode == "inspect-classes")
-                {
-                    var dcId = args.Length > 1 ? args[1] : null;
-                    return MetasonicInspectHelper.InspectDocClasses(dcId);
-                }
+            if (mode == "dms-classes" || mode == "docclasses" || mode == "inspect-classes")
+            {
+                var dcId = positional.Count > 1 ? positional[1] : null;
+                return MetasonicInspectHelper.InspectDocClasses(dcId);
+            }
 
-                if (mode == "dms-inspect" || mode == "inspect-doc" || mode == "accounting")
-                {
-                    var docId = args.Length > 1 ? args[1] : null;
-                    return MetasonicInspectHelper.InspectDocumentAndAccounting(docId);
-                }
+            if (mode == "dms-inspect" || mode == "inspect-doc" || mode == "accounting")
+            {
+                var docId = positional.Count > 1 ? positional[1] : null;
+                return MetasonicInspectHelper.InspectDocumentAndAccounting(docId);
+            }
 
-                if (mode == "dms-list" || mode == "dms-elements")
-                {
-                    var dcId = args.Length > 1 ? args[1] : "89035003";
-                    var csvOut = args.Length > 2 ? args[2] : null;
-                    return MetasonicInspectHelper.ListDocClassElements(dcId, csvOut, syncToComstruct: false);
-                }
+            if (mode == "dms-list" || mode == "dms-elements")
+            {
+                var dcId = positional.Count > 1 ? positional[1] : "89035003";
+                var csvOut = positional.Count > 2 ? positional[2] : null;
+                return MetasonicInspectHelper.ListDocClassElements(dcId, csvOut, syncToComstruct: false);
+            }
 
-                if (mode == "dms-sync-projects" || mode == "dms-sync-kst")
-                {
-                    var dcId = args.Length > 1 ? args[1] : "89035003";
-                    return MetasonicInspectHelper.ListDocClassElements(dcId, null, syncToComstruct: true);
-                }
+            if (mode == "dms-sync-projects" || mode == "dms-sync-kst")
+            {
+                var dcId = positional.Count > 1 ? positional[1] : "89035003";
+                return MetasonicInspectHelper.ListDocClassElements(dcId, null, syncToComstruct: true);
+            }
 
-                if (mode == "odata" || mode == "odata-query")
-                {
-                    var resource = args.Length > 1 ? args[1] : "Kostenstellen";
-                    var outFile = args.Length > 2 ? args[2] : null;
-                    return BrzOdataClient.QueryEndpoint(resource, outFile);
-                }
+            if (mode == "odata" || mode == "odata-query")
+            {
+                var resource = positional.Count > 1 ? positional[1] : "Kostenstellen";
+                var outFile = positional.Count > 2 ? positional[2] : null;
+                return BrzOdataClient.QueryEndpoint(resource, outFile);
+            }
 
-                if (mode == "odata-sync")
-                {
-                    var resource = args.Length > 1 ? args[1] : "Kostenstellen";
-                    return BrzOdataClient.SyncToComstruct(resource);
-                }
+            if (mode == "odata-sync")
+            {
+                var resource = positional.Count > 1 ? positional[1] : "Kostenstellen";
+                return BrzOdataClient.SyncToComstruct(resource);
+            }
+
+            if (mode != "poc")
+            {
+                return DmsUploadWorker.Run();
             }
 
             Console.WriteLine("=== Metasonic DMS Document Upload - Proof of Concept ===\n");
@@ -224,10 +234,15 @@ namespace MetasonicDocumentUploadPoC
         private static ScanviewWebserviceClient CreateWcfClient()
         {
             string endpoint = MetasonicEndpointInteractive();
-            return new ScanviewWebserviceClient(
-                "ScanviewWebserviceBasicHTTP",
-                endpoint
-            );
+            var binding = new BasicHttpBinding
+            {
+                MaxReceivedMessageSize = 2147483647,
+                MaxBufferSize = 2147483647,
+                SendTimeout = TimeSpan.FromMinutes(5),
+                ReceiveTimeout = TimeSpan.FromMinutes(5)
+            };
+            binding.Security.Mode = BasicHttpSecurityMode.None;
+            return new ScanviewWebserviceClient(binding, new EndpointAddress(endpoint));
         }
 
         private static LoginData AuthenticateToMetasonic(ScanviewWebserviceClient client)

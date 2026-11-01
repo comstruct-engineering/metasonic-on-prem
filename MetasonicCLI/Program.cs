@@ -339,9 +339,17 @@ EXAMPLES:
 
         static ScanviewWebserviceClient CreateClient(Dictionary<string, string> _)
         {
+            var binding = new System.ServiceModel.BasicHttpBinding
+            {
+                MaxReceivedMessageSize = 2147483647,
+                MaxBufferSize = 2147483647,
+                SendTimeout = TimeSpan.FromMinutes(5),
+                ReceiveTimeout = TimeSpan.FromMinutes(5)
+            };
+            binding.Security.Mode = System.ServiceModel.BasicHttpSecurityMode.None;
             return new ScanviewWebserviceClient(
-                "ScanviewWebserviceBasicHTTP",
-                ResolveMetasonicEndpointCli()
+                binding,
+                new System.ServiceModel.EndpointAddress(ResolveMetasonicEndpointCli())
             );
         }
 

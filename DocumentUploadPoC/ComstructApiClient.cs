@@ -146,7 +146,7 @@ namespace MetasonicDocumentUploadPoC
         {
             if (fileBytes == null || fileBytes.Length == 0)
             {
-                throw new InvalidOperationException("Cannot trigger workflow with empty file for MetaSonic document " + documentId);
+                throw new InvalidOperationException("Cannot upload empty file for MetaSonic document " + documentId);
             }
 
             var resolvedCreditorNo = !string.IsNullOrWhiteSpace(creditorNumber) ? creditorNumber.Trim() : documentId;
@@ -159,8 +159,45 @@ namespace MetasonicDocumentUploadPoC
             var resolvedNet = netAmount ?? (totalAmount ?? 0.0);
             var resolvedTotal = totalAmount ?? (netAmount ?? 0.0);
             var resolvedTenant = !string.IsNullOrWhiteSpace(tenant) ? tenant.Trim() : DmsEnvironment.ComstructTenant();
-            var pdfBytes = MetasonicUploadHelper.EnsurePdfBytes(fileBytes);
+            var ext = MetasonicUploadHelper.DetectFileExtension(fileBytes);
+            var customMediaType = (ext == ".tif" || ext == ".tiff") ? "application/tiff" : "application/pdf";
 
+            // 1. Primary: POST /v1/invoices/custom (https://developer.comstruct.com/api-reference/invoices-custom)
+            // Accepts raw PDF (application/pdf) or TIFF (application/tiff) directly with preset headers.
+            try
+            {
+                var customUrl = DmsEnvironment.ComstructBaseUrl() + ApiPath("invoices/custom");
+                var customReq = new HttpRequestMessage(HttpMethod.Post, customUrl);
+                customReq.Content = new ByteArrayContent(fileBytes);
+                customReq.Content.Headers.ContentType = new MediaTypeHeaderValue(customMediaType);
+                customReq.Headers.TryAddWithoutValidation("archivdocument", documentId);
+                if (!string.IsNullOrWhiteSpace(resolvedCreditorName))
+                {
+                    customReq.Headers.TryAddWithoutValidation("kreditorname", resolvedCreditorName);
+                }
+                if (!string.IsNullOrWhiteSpace(resolvedProjectNo))
+                {
+                    customReq.Headers.TryAddWithoutValidation("projekt", resolvedProjectNo);
+                }
+                if (!string.IsNullOrWhiteSpace(resolvedTenant))
+                {
+                    customReq.Headers.TryAddWithoutValidation("buchungskreis", resolvedTenant);
+                }
+
+                var customResp = _http.SendAsync(customReq).GetAwaiter().GetResult();
+                var customBody = customResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                if (customResp.IsSuccessStatusCode)
+                {
+                    return customBody;
+                }
+            }
+            catch
+            {
+                // Fallback to workflows/trigger below if API key is customer-scoped
+            }
+
+            // 2. Fallback: POST /v1/workflows/trigger (converts TIFF to PDF if needed for base64document)
+            var pdfBytes = MetasonicUploadHelper.EnsurePdfBytes(fileBytes);
             var payload = new Dictionary<string, object>();
             payload["external_id"] = documentId;
             payload["base64document"] = Convert.ToBase64String(pdfBytes);
