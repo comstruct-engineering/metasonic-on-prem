@@ -76,6 +76,11 @@ namespace MetasonicDocumentUploadPoC
                     return MetasonicInspectHelper.DiagnoseLogin();
                 }
 
+                if (mode == "dms-find-invoices" || mode == "find-invoices" || mode == "dms-collections")
+                {
+                    return MetasonicInspectHelper.FindInvoiceCollections();
+                }
+
                 if (mode == "dms-classes" || mode == "docclasses" || mode == "inspect-classes")
                 {
                     var dcId = args.Length > 1 ? args[1] : null;

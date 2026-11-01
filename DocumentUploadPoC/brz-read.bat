@@ -17,6 +17,16 @@ if /I "%SUBCMD%"=="dms-login" (
     exit /b %ERRORLEVEL%
 )
 
+if /I "%SUBCMD%"=="dms-find-invoices" (
+    call run.bat dms-find-invoices
+    exit /b %ERRORLEVEL%
+)
+
+if /I "%SUBCMD%"=="find-invoices" (
+    call run.bat dms-find-invoices
+    exit /b %ERRORLEVEL%
+)
+
 if /I "%SUBCMD%"=="dms-classes" (
     call run.bat dms-classes "%~2"
     exit /b %ERRORLEVEL%

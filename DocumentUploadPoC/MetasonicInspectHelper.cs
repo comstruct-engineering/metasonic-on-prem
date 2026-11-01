@@ -791,5 +791,303 @@ namespace MetasonicDocumentUploadPoC
 
             return cleaned;
         }
+
+        private sealed class InvoiceCollectionCandidate
+        {
+            public string Kind;
+            public string ID;
+            public string Name;
+            public string Path;
+            public int Score;
+            public int SampleDocCount;
+            public string SampleDocId;
+            public List<string> MatchedFields = new List<string>();
+        }
+
+        /// <summary>
+        /// Scans all MetaSonic Document Classes (<c>GetDocClasses</c>) and User Folders / Collections (<c>GetUserFolders</c>)
+        /// to find which collection / document class contains invoices, prints their qualifier mappings and sample documents,
+        /// and outputs the exact <c>config.env</c> snippet.
+        /// </summary>
+        public static int FindInvoiceCollections()
+        {
+            Console.WriteLine("=== MetaSonic Invoice Collection / DocClass Finder ===\n");
+            try
+            {
+                var client = CreateClient();
+                var loginData = Authenticate(client);
+                Console.WriteLine("Connected to " + DmsEnvironment.MetasonicEndpoint() + " (DB: " + DmsEnvironment.MetasonicDatabase() + ")\n");
+
+                var candidates = new List<InvoiceCollectionCandidate>();
+
+                // 1. Scan all Document Classes recursively
+                var topClasses = client.GetDocClasses(ref loginData, loadComplete: true, withPermissions: false, withTranslations: true)
+                    ?? new ResponseDocClass[0];
+
+                var flatClasses = new List<Tuple<ResponseDocClass, string>>();
+                foreach (var dc in topClasses)
+                {
+                    FlattenDocClasses(dc, "", flatClasses);
+                }
+
+                Console.WriteLine("Scanning " + flatClasses.Count + " Document Class(es) for invoice fields & documents...\n");
+                Console.WriteLine(string.Format("{0,-14} {1,-42} {2,-8} {3}", "DocClass ID", "Path / Name", "Docs", "Invoice Qualifier Matches"));
+                Console.WriteLine(new string('-', 105));
+
+                foreach (var item in flatClasses)
+                {
+                    var dc = item.Item1;
+                    var path = item.Item2;
+                    if (dc == null || string.IsNullOrEmpty(dc.ID)) continue;
+
+                    ResponseField[] fields = dc.FieldList;
+                    try
+                    {
+                        var detailed = client.GetDocClassWithFieldProperties(ref loginData, dc.ID);
+                        if (detailed != null && detailed.FieldList != null && detailed.FieldList.Length > 0)
+                        {
+                            fields = detailed.FieldList;
+                        }
+                    }
+                    catch
+                    {
+                        // use dc.FieldList
+                    }
+
+                    int score = 0;
+                    var matchedFields = new List<string>();
+                    var nameLower = (dc.Name ?? "").ToLowerInvariant();
+                    var pathLower = (path ?? "").ToLowerInvariant();
+
+                    if (nameLower.Contains("rechnung") || nameLower.Contains("eingangsrechnung") || nameLower.Contains("kreditor") || nameLower.Contains("buchung") || nameLower.Contains("beleg") || nameLower.Contains("invoice") || nameLower.Contains("er ") || nameLower == "er")
+                    {
+                        score += 50;
+                    }
+                    if (pathLower.Contains("rechnung") || pathLower.Contains("buchhaltung") || pathLower.Contains("fibu") || pathLower.Contains("kreditor"))
+                    {
+                        score += 20;
+                    }
+                    // Penalize pure master-data classes like Kostenstellen / Personal
+                    if (nameLower.Contains("kostenstellen") || nameLower.Contains("personal") || nameLower.Contains("stamm"))
+                    {
+                        score -= 30;
+                    }
+
+                    if (fields != null)
+                    {
+                        foreach (var f in fields)
+                        {
+                            var fn = (f.Name ?? "").Trim();
+                            var fl = fn.ToLowerInvariant();
+                            var fid = f.ID ?? "";
+
+                            if (fid == "89900207" || fid == "89000207" || fl.Contains("kreditor") || fl.Contains("lieferant") || fl.Contains("belegnr") || fl.Contains("belegnummer") || fl.Contains("rechnungsnummer") || fl.Contains("netto") || fl.Contains("brutto") || fl.Contains("betrag") || fl.Contains("sachlich") || fl.Contains("preislich") || fl.Contains("druckjob"))
+                            {
+                                score += 15;
+                                matchedFields.Add(fid + ":" + fn);
+                            }
+                        }
+                    }
+
+                    int sampleCount = 0;
+                    string sampleDocId = null;
+                    try
+                    {
+                        var ops = new RequestSearchOperators
+                        {
+                            MaxResults = 25,
+                            OrSearch = true,
+                            NoLikeSearch = false,
+                            RecursiveDocClassSearch = false
+                        };
+                        var docs = client.Search(
+                            ref loginData,
+                            dc.ID,
+                            string.Empty,
+                            string.Empty,
+                            new RequestField[0],
+                            ops,
+                            loadItemList: false,
+                            smallDocument: true,
+                            smallFieldList: true) ?? new ResponseDocument[0];
+
+                        if (docs.Length == 0 && fields != null && fields.Length > 0)
+                        {
+                            docs = client.Search(
+                                ref loginData,
+                                dc.ID,
+                                string.Empty,
+                                string.Empty,
+                                new[] { new RequestField { ID = fields[0].ID, Value = "*" } },
+                                ops,
+                                loadItemList: false,
+                                smallDocument: true,
+                                smallFieldList: true) ?? new ResponseDocument[0];
+                        }
+
+                        sampleCount = docs.Length;
+                        if (docs.Length > 0)
+                        {
+                            sampleDocId = docs[0].ID;
+                            score += 10;
+                        }
+                    }
+                    catch
+                    {
+                        // ignore search errors on restricted classes
+                    }
+
+                    if (score > 0 || sampleCount > 0)
+                    {
+                        var countLabel = sampleCount >= 25 ? "25+" : sampleCount.ToString();
+                        var matchSummary = matchedFields.Count > 0
+                            ? string.Join(", ", matchedFields.Take(5).ToArray()) + (matchedFields.Count > 5 ? " ..." : "")
+                            : "-";
+                        Console.WriteLine(string.Format("{0,-14} {1,-42} {2,-8} {3}", dc.ID, Truncate(path, 40), countLabel, matchSummary));
+
+                        var cand = new InvoiceCollectionCandidate
+                        {
+                            Kind = "DocClass",
+                            ID = dc.ID,
+                            Name = dc.Name ?? "",
+                            Path = path,
+                            Score = score,
+                            SampleDocCount = sampleCount,
+                            SampleDocId = sampleDocId,
+                            MatchedFields = matchedFields
+                        };
+                        candidates.Add(cand);
+                    }
+                }
+
+                // 2. Also scan User Folders / Mappen (GetUserFolders)
+                Console.WriteLine("\nScanning User Folders / Collections (GetUserFolders)...");
+                try
+                {
+                    var folders = client.GetUserFolders(ref loginData, smallUserFolder: false) ?? new ResponseUserFolder[0];
+                    var flatFolders = new List<Tuple<ResponseUserFolder, string>>();
+                    foreach (var uf in folders)
+                    {
+                        FlattenUserFolders(uf, "", flatFolders);
+                    }
+
+                    if (flatFolders.Count == 0)
+                    {
+                        Console.WriteLine("  (No UserFolders configured)");
+                    }
+                    else
+                    {
+                        foreach (var ufItem in flatFolders)
+                        {
+                            var uf = ufItem.Item1;
+                            var ufPath = ufItem.Item2;
+                            if (uf == null || string.IsNullOrEmpty(uf.ID)) continue;
+                            Console.WriteLine(string.Format("  UserFolder ID: {0,-14} | Path: {1}", uf.ID, ufPath));
+                        }
+                    }
+                }
+                catch (Exception ufEx)
+                {
+                    Console.WriteLine("  (GetUserFolders skipped: " + ufEx.Message + ")");
+                }
+
+                // 3. Rank and show top invoice collection matches with exact config.env settings
+                var ranked = candidates
+                    .Where(c => c.Score > 0)
+                    .OrderByDescending(c => c.Score)
+                    .ThenByDescending(c => c.SampleDocCount)
+                    .Take(5)
+                    .ToList();
+
+                Console.WriteLine("\n=====================================================================");
+                if (ranked.Count == 0)
+                {
+                    Console.WriteLine("No obvious invoice document class matched by name; see full table above.");
+                }
+                else
+                {
+                    Console.WriteLine("TOP INVOICE COLLECTION CANDIDATES:");
+                    Console.WriteLine("=====================================================================");
+                    for (int i = 0; i < ranked.Count; i++)
+                    {
+                        var c = ranked[i];
+                        Console.WriteLine(string.Format(
+                            "\n#{0}:METASONIC_DOC_CLASS_ID={1}  ({2} | Sample Docs: {3}{4})",
+                            i + 1,
+                            c.ID,
+                            c.Path,
+                            c.SampleDocCount >= 25 ? "25+" : c.SampleDocCount.ToString(),
+                            c.SampleDocId != null ? ", e.g. DocID=" + c.SampleDocId : ""));
+
+                        if (c.MatchedFields.Count > 0)
+                        {
+                            Console.WriteLine("   Matched Qualifiers: " + string.Join(", ", c.MatchedFields.ToArray()));
+                        }
+                    }
+
+                    var best = ranked[0];
+                    Console.WriteLine("\nRecommended setting for config.env:");
+                    Console.WriteLine("  METASONIC_DOC_CLASS_ID=" + best.ID);
+                    if (!string.IsNullOrEmpty(best.SampleDocId))
+                    {
+                        Console.WriteLine("\nInspecting sample invoice document (DocID=" + best.SampleDocId + ") from best match '" + best.Name + "':\n");
+                        InspectDocumentAndAccounting(best.SampleDocId);
+                    }
+                }
+
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("Failed to search for invoice collections: " + ex.Message);
+                return 1;
+            }
+        }
+
+        private static void FlattenDocClasses(
+            ResponseDocClass dc,
+            string parentPath,
+            List<Tuple<ResponseDocClass, string>> output)
+        {
+            if (dc == null) return;
+            var currentPath = string.IsNullOrEmpty(parentPath)
+                ? (dc.Name ?? dc.ID)
+                : (parentPath + " > " + (dc.Name ?? dc.ID));
+            output.Add(Tuple.Create(dc, currentPath));
+
+            if (dc.ChildClassList != null)
+            {
+                foreach (var child in dc.ChildClassList)
+                {
+                    FlattenDocClasses(child, currentPath, output);
+                }
+            }
+        }
+
+        private static void FlattenUserFolders(
+            ResponseUserFolder uf,
+            string parentPath,
+            List<Tuple<ResponseUserFolder, string>> output)
+        {
+            if (uf == null) return;
+            var currentPath = string.IsNullOrEmpty(parentPath)
+                ? (uf.Name ?? uf.ID)
+                : (parentPath + " > " + (uf.Name ?? uf.ID));
+            output.Add(Tuple.Create(uf, currentPath));
+
+            if (uf.ChildFolderList != null)
+            {
+                foreach (var child in uf.ChildFolderList)
+                {
+                    FlattenUserFolders(child, currentPath, output);
+                }
+            }
+        }
+
+        private static string Truncate(string s, int maxLen)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length <= maxLen) return s ?? "";
+            return s.Substring(0, maxLen - 3) + "...";
+        }
     }
 }

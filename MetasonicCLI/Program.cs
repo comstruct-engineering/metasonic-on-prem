@@ -93,6 +93,10 @@ namespace MetasonicCLI
                     case "dms-test":
                     case "login-test":
                         return MetasonicInspectHelper.DiagnoseLogin();
+                    case "dms-find-invoices":
+                    case "find-invoices":
+                    case "dms-collections":
+                        return MetasonicInspectHelper.FindInvoiceCollections();
                     case "dms-classes":
                     case "docclasses":
                     case "inspect-classes":
