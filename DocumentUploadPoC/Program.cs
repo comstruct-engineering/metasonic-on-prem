@@ -49,6 +49,11 @@ namespace MetasonicDocumentUploadPoC
                     {
                         Environment.SetEnvironmentVariable("DMS_WORKER_DRY_RUN", "false", EnvironmentVariableTarget.Process);
                     }
+                    else if (string.Equals(a, "--rebuild", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(a, "rebuild", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Handled by run.bat; ignore if passed through %*
+                    }
                     else
                     {
                         positional.Add(a);

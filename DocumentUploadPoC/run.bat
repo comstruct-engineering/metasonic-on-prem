@@ -27,6 +27,6 @@ set "WORKER_MODE=%~1"
 if "%WORKER_MODE%"=="" (
     bin\Debug\MetasonicDocumentUploadPoC.exe worker
 ) else (
-    bin\Debug\MetasonicDocumentUploadPoC.exe %*
+    bin\Debug\MetasonicDocumentUploadPoC.exe %1 %2 %3 %4 %5 %6 %7 %8 %9
 )
 exit /b %ERRORLEVEL%

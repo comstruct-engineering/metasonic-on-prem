@@ -75,7 +75,7 @@ exit /b 1
 :build_csc
 echo Using built-in Windows .NET compiler: %CSC_PATH%
 if not exist "bin\Debug" mkdir "bin\Debug"
-%CSC_PATH% /nologo /target:exe /out:"bin\Debug\MetasonicDocumentUploadPoC.exe" /r:System.dll /r:System.Core.dll /r:System.Data.dll /r:System.Net.Http.dll /r:System.Runtime.Serialization.dll /r:System.ServiceModel.dll /r:System.Web.Extensions.dll /r:System.Xml.dll /r:System.Xml.Linq.dll /r:Microsoft.CSharp.dll *.cs Properties\*.cs ScanviewWebservice\*.cs
+%CSC_PATH% /nologo /target:exe /out:"bin\Debug\MetasonicDocumentUploadPoC.exe" /r:System.dll /r:System.Core.dll /r:System.Data.dll /r:System.Drawing.dll /r:System.Net.Http.dll /r:System.Runtime.Serialization.dll /r:System.ServiceModel.dll /r:System.Web.Extensions.dll /r:System.Xml.dll /r:System.Xml.Linq.dll /r:Microsoft.CSharp.dll *.cs Properties\*.cs ScanviewWebservice\*.cs
 if %ERRORLEVEL% NEQ 0 (
     echo.
     echo ERROR: Compilation with csc.exe failed!
