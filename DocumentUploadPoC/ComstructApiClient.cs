@@ -18,6 +18,7 @@ namespace MetasonicDocumentUploadPoC
 
         public ComstructApiClient()
         {
+            DmsEnvironment.ConfigureTls();
             var handler = new HttpClientHandler
             {
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net;
 
 namespace MetasonicDocumentUploadPoC
 {
@@ -8,7 +9,34 @@ namespace MetasonicDocumentUploadPoC
     {
         static DmsEnvironment()
         {
+            ConfigureTls();
             LoadDotEnvIfPresent();
+        }
+
+        /// <summary>
+        /// Ensures TLS 1.2 (and TLS 1.3 when available on the OS) are enabled for outbound HTTPS requests
+        /// on older Windows Server / .NET Framework 4.7.2 installations where SSL3/TLS 1.0 may still be default.
+        /// </summary>
+        public static void ConfigureTls()
+        {
+            try
+            {
+                ServicePointManager.Expect100Continue = true;
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+                // Also enable TLS 1.3 (0x3000 = 12288) if supported by the underlying Windows Schannel
+                try
+                {
+                    ServicePointManager.SecurityProtocol |= (SecurityProtocolType)12288;
+                }
+                catch
+                {
+                    // TLS 1.3 enum value not supported on older OS / .NET builds
+                }
+            }
+            catch
+            {
+                // ignore if restricted
+            }
         }
 
         /// <summary>
