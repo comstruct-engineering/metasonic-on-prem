@@ -159,10 +159,11 @@ namespace MetasonicDocumentUploadPoC
             var resolvedNet = netAmount ?? (totalAmount ?? 0.0);
             var resolvedTotal = totalAmount ?? (netAmount ?? 0.0);
             var resolvedTenant = !string.IsNullOrWhiteSpace(tenant) ? tenant.Trim() : DmsEnvironment.ComstructTenant();
+            var pdfBytes = MetasonicUploadHelper.EnsurePdfBytes(fileBytes);
 
             var payload = new Dictionary<string, object>();
             payload["external_id"] = documentId;
-            payload["base64document"] = Convert.ToBase64String(fileBytes);
+            payload["base64document"] = Convert.ToBase64String(pdfBytes);
             payload["project_number"] = resolvedProjectNo;
             payload["creditor_number"] = resolvedCreditorNo;
             payload["creditor_name"] = resolvedCreditorName;
