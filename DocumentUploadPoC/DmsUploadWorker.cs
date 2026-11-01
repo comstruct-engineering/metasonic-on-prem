@@ -643,6 +643,12 @@ namespace MetasonicDocumentUploadPoC
             return rows
                 .Where(r =>
                 {
+                    var externalId = (GetStr(r, "external_id") ?? string.Empty).Trim();
+                    if (string.IsNullOrWhiteSpace(externalId))
+                    {
+                        return false;
+                    }
+
                     var ext = (GetStr(r, "external_status") ?? string.Empty).Trim();
                     if (string.Equals(ext, processedExternalStatus, StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(ext, "SYNCED", StringComparison.OrdinalIgnoreCase))
@@ -682,17 +688,16 @@ namespace MetasonicDocumentUploadPoC
                 return true;
             }
 
-            var correlationValue = MetasonicCorrelationValue(row);
+            var correlationValue = (GetStr(row, "external_id") ?? string.Empty).Trim();
             var correlationQualId = DmsEnvironment.MetasonicComstructQualifierId();
-            var allowCreate = DmsEnvironment.DmsWorkerAllowCreateIfNotFound();
 
-            if (string.IsNullOrWhiteSpace(correlationValue) && !allowCreate)
+            if (string.IsNullOrWhiteSpace(correlationValue))
             {
-                Console.WriteLine("  Invoice " + invoiceId + ": no " + DmsEnvironment.MetasonicDmsCorrelationKey() + " set, skipping.");
+                Console.WriteLine("  Invoice " + invoiceId + ": no external_id set, skipping.");
                 return true;
             }
 
-            Console.WriteLine("  [Syncing Checked Invoice " + invoiceId + "] -> MetaSonic Doc=" + (correlationValue ?? "new"));
+            Console.WriteLine("  [Syncing Checked Invoice " + invoiceId + "] -> MetaSonic Doc=" + correlationValue);
 
             var download = comstruct.DownloadInvoicePdf(invoiceId);
             if (download == null || download.Item1 == null || download.Item1.Length == 0)
@@ -708,7 +713,7 @@ namespace MetasonicDocumentUploadPoC
             {
                 string metasonicDocId = null;
 
-                if (!string.IsNullOrWhiteSpace(correlationQualId) && !string.IsNullOrWhiteSpace(correlationValue))
+                if (!string.IsNullOrWhiteSpace(correlationQualId))
                 {
                     var found = MetasonicSearchHelper.FindExistingByCorrelationValue(
                         client,
@@ -722,45 +727,24 @@ namespace MetasonicDocumentUploadPoC
                     {
                         metasonicDocId = found.ID;
                     }
-                    else if (!allowCreate)
+                    else
                     {
                         metasonicDocId = correlationValue;
                     }
                 }
-                else if (!string.IsNullOrWhiteSpace(correlationValue))
+                else
                 {
                     metasonicDocId = correlationValue;
                 }
 
-                if (string.IsNullOrEmpty(metasonicDocId) && allowCreate)
-                {
-                    var fileName = BuildPdfFileName(client, ref loginData, null, row, invoiceId, detectedExt);
-                    var fields = MetasonicUploadHelper.BuildFieldsFromInvoiceJson(
-                        row,
-                        correlationValue ?? invoiceId,
-                        correlationQualId);
-
-                    var created = MetasonicUploadHelper.SaveNewDocument(
-                        client,
-                        ref loginData,
-                        fields,
-                        pdf,
-                        fileName,
-                        DmsEnvironment.MetasonicDocClassId());
-                    metasonicDocId = created != null ? created.ID : null;
-                    Console.WriteLine("    Created MetaSonic document " + metasonicDocId + " with stamped PDF '" + fileName + "'.");
-                }
-                else
-                {
-                    var fileName = BuildPdfFileName(client, ref loginData, metasonicDocId, row, invoiceId, detectedExt);
-                    MetasonicUploadHelper.AppendDocumentPdfItem(
-                        client,
-                        ref loginData,
-                        metasonicDocId,
-                        pdf,
-                        fileName);
-                    Console.WriteLine("    Appended stamped PDF '" + fileName + "' to MetaSonic document " + metasonicDocId + ".");
-                }
+                var fileName = BuildPdfFileName(client, ref loginData, metasonicDocId, row, invoiceId, detectedExt);
+                MetasonicUploadHelper.AppendDocumentPdfItem(
+                    client,
+                    ref loginData,
+                    metasonicDocId,
+                    pdf,
+                    fileName);
+                Console.WriteLine("    Appended stamped PDF '" + fileName + "' to MetaSonic document " + metasonicDocId + ".");
 
                 var qualUpdates = new Dictionary<string, string>();
                 var syncedQualId = DmsEnvironment.MetasonicComstructSyncedQualifierId();
