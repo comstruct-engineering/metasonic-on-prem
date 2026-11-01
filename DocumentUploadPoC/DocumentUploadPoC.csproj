@@ -42,15 +42,19 @@
     <Reference Include="System.Data.DataSetExtensions" />
     <Reference Include="Microsoft.CSharp" />
     <Reference Include="System.Data" />
+    <Reference Include="System.Drawing" />
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Xml" />
     <Reference Include="System.Web.Extensions" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="BrzMasterDataWorker.cs" />
+    <Compile Include="BrzOdataClient.cs" />
     <Compile Include="ComstructApiClient.cs" />
     <Compile Include="DmsEnvironment.cs" />
     <Compile Include="DmsUploadWorker.cs" />
+    <Compile Include="MetasonicInspectHelper.cs" />
     <Compile Include="MetasonicSearchHelper.cs" />
     <Compile Include="MetasonicUploadHelper.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
