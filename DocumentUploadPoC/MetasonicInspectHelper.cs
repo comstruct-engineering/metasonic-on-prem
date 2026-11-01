@@ -802,6 +802,7 @@ namespace MetasonicDocumentUploadPoC
             public int SampleDocCount;
             public string SampleDocId;
             public List<string> MatchedFields = new List<string>();
+            public ResponseField[] AllFields = new ResponseField[0];
         }
 
         /// <summary>
@@ -954,7 +955,8 @@ namespace MetasonicDocumentUploadPoC
                             Score = score,
                             SampleDocCount = sampleCount,
                             SampleDocId = sampleDocId,
-                            MatchedFields = matchedFields
+                            MatchedFields = matchedFields,
+                            AllFields = fields ?? new ResponseField[0]
                         };
                         candidates.Add(cand);
                     }
@@ -991,9 +993,9 @@ namespace MetasonicDocumentUploadPoC
                     Console.WriteLine("  (GetUserFolders skipped: " + ufEx.Message + ")");
                 }
 
-                // 3. Rank and show top invoice collection matches with exact config.env settings
+                // 3. Rank and show top invoice collection matches with all available fields
                 var ranked = candidates
-                    .Where(c => c.Score > 0)
+                    .Where(c => c.Score > 0 || c.SampleDocCount > 0)
                     .OrderByDescending(c => c.Score)
                     .ThenByDescending(c => c.SampleDocCount)
                     .Take(5)
@@ -1006,33 +1008,68 @@ namespace MetasonicDocumentUploadPoC
                 }
                 else
                 {
-                    Console.WriteLine("TOP INVOICE COLLECTION CANDIDATES:");
+                    Console.WriteLine("TOP INVOICE COLLECTION CANDIDATES & AVAILABLE FIELDS:");
                     Console.WriteLine("=====================================================================");
                     for (int i = 0; i < ranked.Count; i++)
                     {
                         var c = ranked[i];
                         Console.WriteLine(string.Format(
-                            "\n#{0}:METASONIC_DOC_CLASS_ID={1}  ({2} | Sample Docs: {3}{4})",
+                            "\n#{0}: METASONIC_DOC_CLASS_ID={1} | Name: '{2}' | Path: '{3}' | Docs: {4}{5}",
                             i + 1,
                             c.ID,
+                            c.Name,
                             c.Path,
                             c.SampleDocCount >= 25 ? "25+" : c.SampleDocCount.ToString(),
-                            c.SampleDocId != null ? ", e.g. DocID=" + c.SampleDocId : ""));
+                            c.SampleDocId != null ? " (Sample DocID=" + c.SampleDocId + ")" : ""));
 
-                        if (c.MatchedFields.Count > 0)
+                        // Load sample values if a sample document exists in this class
+                        var sampleValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        if (!string.IsNullOrEmpty(c.SampleDocId))
                         {
-                            Console.WriteLine("   Matched Qualifiers: " + string.Join(", ", c.MatchedFields.ToArray()));
+                            try
+                            {
+                                var sdoc = client.GetDocument(ref loginData, c.SampleDocId, false, false, false, false);
+                                if (sdoc != null && sdoc.FieldList != null)
+                                {
+                                    foreach (var sf in sdoc.FieldList)
+                                    {
+                                        if (!string.IsNullOrEmpty(sf.ID) && !string.IsNullOrEmpty(sf.Value))
+                                        {
+                                            sampleValues[sf.ID] = sf.Value;
+                                        }
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                                // ignore sample fetch error
+                            }
+                        }
+
+                        Console.WriteLine(string.Format("  {0,-15} | {1,-35} | {2,-10} | {3}", "Qualifier ID", "Field Name", "Mandatory", "Sample Value (Doc " + (c.SampleDocId ?? "-") + ")"));
+                        Console.WriteLine("  " + new string('-', 95));
+                        if (c.AllFields != null && c.AllFields.Length > 0)
+                        {
+                            foreach (var f in c.AllFields)
+                            {
+                                var prop = f.IndexingProperties ?? f.CreatingProperties ?? f.SearchingProperties;
+                                string mandatory = prop != null ? (prop.Mandatory ? "YES" : "no") : "-";
+                                string sVal;
+                                sampleValues.TryGetValue(f.ID ?? "", out sVal);
+                                Console.WriteLine(string.Format("  {0,-15} | {1,-35} | {2,-10} | {3}", f.ID ?? "", f.Name ?? "", mandatory, sVal ?? ""));
+                            }
+                        }
+                        else
+                        {
+                            Console.WriteLine("  (No fields defined on this class)");
                         }
                     }
 
                     var best = ranked[0];
-                    Console.WriteLine("\nRecommended setting for config.env:");
-                    Console.WriteLine("  METASONIC_DOC_CLASS_ID=" + best.ID);
-                    if (!string.IsNullOrEmpty(best.SampleDocId))
-                    {
-                        Console.WriteLine("\nInspecting sample invoice document (DocID=" + best.SampleDocId + ") from best match '" + best.Name + "':\n");
-                        InspectDocumentAndAccounting(best.SampleDocId);
-                    }
+                    Console.WriteLine("\n=====================================================================");
+                    Console.WriteLine("PASTE THE BLOCK ABOVE INTO CHAT TO GENERATE YOUR EXACT config.env!");
+                    Console.WriteLine("Recommended METASONIC_DOC_CLASS_ID=" + best.ID);
+                    Console.WriteLine("=====================================================================");
                 }
 
                 return 0;
