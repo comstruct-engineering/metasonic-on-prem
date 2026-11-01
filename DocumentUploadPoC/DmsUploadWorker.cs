@@ -242,10 +242,6 @@ namespace MetasonicDocumentUploadPoC
                     "betrag", "brutto", "bruttobetrag", "gesamtbetrag", "rechnungsbetrag");
                 string taxAmountStr = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierTaxAmount(),
                     "steuerbetrag", "mehrwertsteuer", "mwst", "ust", "umsatzsteuer");
-                string gegenkontoNo = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierGegenkontoNumber(),
-                    "gegenkontonummer", "sachkonto");
-                string taxCodeNo = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierTaxCode(),
-                    "steuerkennzeichen", "mwst_code");
                 string tenantVal = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierTenant(),
                     "betriebsnummer", "betrnr", "mandant", "buchungskreis");
                 string paymentTermVal = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierPaymentTerm(),
@@ -254,28 +250,6 @@ namespace MetasonicDocumentUploadPoC
                     "rechnungsprüfer", "prüfer", "pruefer", "bauleiter", "bearbeiter");
                 string commentVal = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierComment(),
                     "buchungstext", "betreff/anmerkung", "bemerkung", "kommentar", "notiz");
-
-                // Also inspect MetaSonic AccountingTable (if used) for pre-assigned accounts or fallback project_number
-                var accountingRows = ExtractAccountingRowsFromMetasonic(client, ref loginData, docId, ref projectNumber);
-                if (accountingRows.Count == 0 && !string.IsNullOrWhiteSpace(gegenkontoNo))
-                {
-                    var parsedNet = ParseAmount(netAmountStr);
-                    var parsedGross = ParseAmount(grossAmountStr);
-                    if (parsedNet.HasValue || parsedGross.HasValue)
-                    {
-                        var nv = parsedNet ?? parsedGross.Value;
-                        var gv = parsedGross ?? nv;
-                        var tv = ParseAmount(taxAmountStr) ?? Math.Max(0.0, Math.Round(gv - nv, 2));
-                        var headerAccRow = new Dictionary<string, object>();
-                        headerAccRow["account_number"] = gegenkontoNo.Trim();
-                        headerAccRow["net_amount"] = nv;
-                        headerAccRow["gross_amount"] = gv;
-                        headerAccRow["tax_amount"] = tv;
-                        if (!string.IsNullOrWhiteSpace(projectNumber)) headerAccRow["project_number"] = projectNumber.Trim();
-                        if (!string.IsNullOrWhiteSpace(taxCodeNo)) headerAccRow["tax_code_number"] = taxCodeNo.Trim();
-                        accountingRows.Add(headerAccRow);
-                    }
-                }
 
                 // Resolve effective creditor_number and project_number (falling back to docId if empty on the DMS document)
                 var effectiveCreditorNumber = !string.IsNullOrWhiteSpace(creditorNumber) ? creditorNumber.Trim() : docId;
@@ -315,7 +289,7 @@ namespace MetasonicDocumentUploadPoC
                         continue;
                     }
 
-                    // 6. Trigger workflow in Comstruct via POST /v1/workflows/trigger
+                    // 6. Trigger workflow in Comstruct via POST /v1/workflows/trigger (without accounts mapping)
                     var invoiceDateIso = FormatDateIso(invoiceDateRaw) ?? FormatDateIso(fullDoc.CreationDate) ?? DateTime.UtcNow.ToString("yyyy-MM-dd");
                     var dueDateIso = FormatDateIso(dueDateRaw);
                     var receiptDateIso = FormatDateIso(receiptDateRaw) ?? FormatDateIso(fullDoc.CreationDate);
@@ -340,7 +314,7 @@ namespace MetasonicDocumentUploadPoC
                         paymentTermNumber: paymentTermVal,
                         assignee: (assigneeVal != null && assigneeVal.Contains("@")) ? assigneeVal : null,
                         comment: commentVal,
-                        accounts: accountingRows);
+                        accounts: null);
 
                     Console.WriteLine("    Triggered Comstruct workflow for MetaSonic doc " + docId + " (external_id='" + docId + "', creditor_number='" + effectiveCreditorNumber + "').");
                     knownExternalIds.Add(docId);
