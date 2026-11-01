@@ -200,7 +200,7 @@ namespace MetasonicDocumentUploadPoC
                     }
                 }
 
-                // Optional filter (e.g. skip Ausgangsrechnungen where 89000260 contains 'Ausgangsrechnung' or 89000116 contains 'Rechnungsausgangsbuch')
+                // Optional filter (configured via METASONIC_FILTER_QUALIFIER_ID and METASONIC_FILTER_EXCLUDE_CONTAINS)
                 var filterQualId = DmsEnvironment.QualifierFilterId();
                 var filterExclude = DmsEnvironment.QualifierFilterExcludeContains();
                 if (!string.IsNullOrWhiteSpace(filterQualId) && !string.IsNullOrWhiteSpace(filterExclude))
@@ -212,37 +212,21 @@ namespace MetasonicDocumentUploadPoC
                     }
                 }
 
-                // 2. Map MetaSonic qualifiers -> Comstruct /v1/workflows/trigger fields
+                // 2. Map MetaSonic qualifiers -> Comstruct fields (using configured qualifier IDs or auto-detected field names)
                 string creditorNumber = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierCreditorNumber(),
                     "kontonummer", "adressnummer", "krednr", "kreditorennummer", "kreditornr", "lieferantennr", "lieferantennummer");
-                if (string.IsNullOrWhiteSpace(creditorNumber))
-                {
-                    creditorNumber = GetFieldVal(fullDoc, "89000008");
-                }
 
                 string creditorName = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierCreditorName(),
                     "kontobezeichnung", "adressenbezeichnung", "kredbezeichnung", "kreditorname", "kreditor", "lieferant", "geschäftspartner");
-                if (string.IsNullOrWhiteSpace(creditorName))
-                {
-                    creditorName = GetFieldVal(fullDoc, "89000009");
-                }
 
                 string projectNumber = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierProjectNumber(),
                     "kostenstellennummer", "kostenstelle", "kstnr", "kst", "baustelle", "projektnummer");
-                if (string.IsNullOrWhiteSpace(projectNumber))
-                {
-                    projectNumber = GetFieldVal(fullDoc, "89000101");
-                }
 
                 string projectTitle = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierProjectTitle(),
                     "kostenstellenbezeichnung", "baustellenbezeichnung", "projektbezeichnung", "projektname", "kstbezeichnung");
 
                 string invoiceNumber = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierInvoiceNumber(),
-                    "rechnungsnummer", "belegnummer", "belegnr", "rechnung");
-                if (string.IsNullOrWhiteSpace(invoiceNumber))
-                {
-                    invoiceNumber = GetFieldVal(fullDoc, "89000202") ?? GetFieldVal(fullDoc, "89000011");
-                }
+                    "rechnungsnummer", "belegnummer", "belegnr", "rechnung", "druckjobid");
 
                 string invoiceDateRaw = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierInvoiceDate(),
                     "rechnungsdatum", "belegdatum", "datum");

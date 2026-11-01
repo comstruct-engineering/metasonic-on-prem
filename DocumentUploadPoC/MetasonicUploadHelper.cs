@@ -12,12 +12,6 @@ namespace MetasonicDocumentUploadPoC
     /// <summary>Helper methods for creating/updating MetaSonic documents and appending file attachments via WCF.</summary>
     internal static class MetasonicUploadHelper
     {
-        private const string QualKreditor = "89900207";
-        private const string QualBelegnr = "89900202";
-        private const string QualBetrag = "89900131";
-        private const string QualSachlich = "223";
-        private const string QualPreislich = "222";
-
         /// <summary>
         /// Ensures <paramref name="fileBytes"/> is a valid PDF document (`%PDF-1.4`).
         /// MetaSonic Scanview frequently archives scanned invoices as multi-page CCITT Group 4 TIFF (`II*\0` or `MM\0*`),
@@ -339,31 +333,34 @@ namespace MetasonicDocumentUploadPoC
             string correlationQualifierIdOrNull)
         {
             var fields = new List<RequestField>();
+            var qualCreditor = DmsEnvironment.QualifierCreditorName();
             var supplier = GetInvoiceString(inv, "supplier_name");
-            if (!string.IsNullOrEmpty(supplier))
+            if (!string.IsNullOrEmpty(qualCreditor) && !string.IsNullOrEmpty(supplier))
             {
-                fields.Add(new RequestField { ID = QualKreditor, Value = supplier });
+                fields.Add(new RequestField { ID = qualCreditor, Value = supplier });
             }
 
+            var qualInvoiceNo = DmsEnvironment.QualifierInvoiceNumber();
             var beleg = GetInvoiceString(inv, "invoice_number");
             if (string.IsNullOrEmpty(beleg)) beleg = GetInvoiceString(inv, "external_id");
             if (string.IsNullOrEmpty(beleg)) beleg = GetInvoiceString(inv, "id");
-            if (!string.IsNullOrEmpty(beleg))
+            if (!string.IsNullOrEmpty(qualInvoiceNo) && !string.IsNullOrEmpty(beleg))
             {
-                fields.Add(new RequestField { ID = QualBelegnr, Value = beleg });
+                fields.Add(new RequestField { ID = qualInvoiceNo, Value = beleg });
             }
 
-            if (inv != null && inv.ContainsKey("net_amount") && inv["net_amount"] != null)
+            var qualNet = DmsEnvironment.QualifierNetAmount();
+            if (!string.IsNullOrEmpty(qualNet))
             {
-                fields.Add(new RequestField { ID = QualBetrag, Value = Convert.ToString(inv["net_amount"]) });
+                if (inv != null && inv.ContainsKey("net_amount") && inv["net_amount"] != null)
+                {
+                    fields.Add(new RequestField { ID = qualNet, Value = Convert.ToString(inv["net_amount"]) });
+                }
+                else if (inv != null && inv.ContainsKey("total_amount") && inv["total_amount"] != null)
+                {
+                    fields.Add(new RequestField { ID = qualNet, Value = Convert.ToString(inv["total_amount"]) });
+                }
             }
-            else if (inv != null && inv.ContainsKey("total_amount") && inv["total_amount"] != null)
-            {
-                fields.Add(new RequestField { ID = QualBetrag, Value = Convert.ToString(inv["total_amount"]) });
-            }
-
-            fields.Add(new RequestField { ID = QualSachlich, Value = "ungeprüft" });
-            fields.Add(new RequestField { ID = QualPreislich, Value = "ungeprüft" });
 
             if (!string.IsNullOrWhiteSpace(correlationQualifierIdOrNull))
             {
