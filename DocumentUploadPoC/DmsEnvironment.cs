@@ -314,10 +314,14 @@ namespace MetasonicDocumentUploadPoC
             return string.IsNullOrEmpty(v) ? null : v;
         }
 
+        /// <summary>
+        /// Defaults to <c>true</c> (safe dry-run mode) unless explicitly set to <c>false</c> or <c>0</c>.
+        /// </summary>
         public static bool DmsWorkerDryRun()
         {
-            var v = Env("DMS_WORKER_DRY_RUN");
-            return "1" == v || string.Equals("true", v, StringComparison.OrdinalIgnoreCase);
+            var v = Env("DMS_WORKER_DRY_RUN", "true");
+            return !string.Equals("0", v, StringComparison.Ordinal) &&
+                   !string.Equals("false", v, StringComparison.OrdinalIgnoreCase);
         }
 
         public static bool DmsWorkerAllowCreateIfNotFound()

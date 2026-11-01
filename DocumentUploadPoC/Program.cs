@@ -30,10 +30,28 @@ namespace MetasonicDocumentUploadPoC
         {
             DmsEnvironment.LoadDotEnvIfPresent();
 
+            if (args != null)
+            {
+                foreach (var a in args)
+                {
+                    if (string.Equals(a, "--dry-run", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(a, "-n", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(a, "dry-run", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(a, "dryrun", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Environment.SetEnvironmentVariable("DMS_WORKER_DRY_RUN", "true", EnvironmentVariableTarget.Process);
+                    }
+                    else if (string.Equals(a, "--live", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Environment.SetEnvironmentVariable("DMS_WORKER_DRY_RUN", "false", EnvironmentVariableTarget.Process);
+                    }
+                }
+            }
+
             if (args.Length > 0)
             {
                 var mode = (args[0] ?? string.Empty).ToLowerInvariant();
-                if (mode == "worker" || mode == "dms-worker" || mode == "sync")
+                if (mode == "worker" || mode == "dms-worker" || mode == "sync" || mode == "dry-run" || mode == "dryrun" || mode == "--dry-run")
                 {
                     return DmsUploadWorker.Run();
                 }
