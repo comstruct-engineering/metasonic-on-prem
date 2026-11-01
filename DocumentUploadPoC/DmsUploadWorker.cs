@@ -121,8 +121,22 @@ namespace MetasonicDocumentUploadPoC
             Console.WriteLine("--- PHASE 1: MetaSonic → Comstruct (DocClass=" + docClassId + ", lastCheck=" + (lastWatermarkStr ?? "initial") + ") ---");
 
             var fieldNames = LoadDocClassFieldNames(client, ref loginData, docClassId);
-            var docs = SearchMetasonicDocuments(client, ref loginData, docClassId, fieldNames, DmsEnvironment.MetasonicScanMaxResults());
-            Console.WriteLine("  Scanned " + docs.Length + " document(s) in MetaSonic DocClass " + docClassId + ".");
+            int maxScan = DmsEnvironment.MetasonicScanMaxResults();
+            var docs = SearchMetasonicDocuments(client, ref loginData, docClassId, fieldNames, maxScan);
+            if (docs.Length > 1)
+            {
+                docs = docs
+                    .OrderByDescending(d =>
+                    {
+                        var dt = GetDocumentTimestampUtc(d);
+                        if (dt.HasValue) return dt.Value.Ticks;
+                        long idNum;
+                        return long.TryParse(d != null ? d.ID : null, out idNum) ? idNum : 0L;
+                    })
+                    .Take(maxScan)
+                    .ToArray();
+            }
+            Console.WriteLine("  Scanned " + docs.Length + " latest document(s) in MetaSonic DocClass " + docClassId + " (limit=" + maxScan + ").");
 
             if (docs.Length == 0)
             {
@@ -132,7 +146,7 @@ namespace MetasonicDocumentUploadPoC
             var knownExternalIds = new HashSet<string>(state.ImportedMetasonicDocIds, StringComparer.OrdinalIgnoreCase);
             try
             {
-                var recentInComstruct = comstruct.ListInvoices(null, 500);
+                var recentInComstruct = comstruct.ListInvoices(null, DmsEnvironment.ListLimit());
                 foreach (var r in recentInComstruct)
                 {
                     var ext = GetStr(r, "external_id");

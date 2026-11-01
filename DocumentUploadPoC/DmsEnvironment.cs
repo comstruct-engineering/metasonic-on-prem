@@ -121,7 +121,7 @@ namespace MetasonicDocumentUploadPoC
         public static int ListLimit()
         {
             int n;
-            return Math.Min(500, Math.Max(1, int.TryParse(Env("COMSTRUCT_DMS_LIMIT"), out n) ? n : 100));
+            return Math.Min(500, Math.Max(1, int.TryParse(Env("COMSTRUCT_DMS_LIMIT"), out n) ? n : 50));
         }
 
         public static string UpdatedAfterParam()
@@ -206,7 +206,7 @@ namespace MetasonicDocumentUploadPoC
         public static int MetasonicScanMaxResults()
         {
             int n;
-            return Math.Max(10, int.TryParse(Env("METASONIC_SCAN_MAX_RESULTS"), out n) ? n : 500);
+            return Math.Max(1, int.TryParse(Env("METASONIC_SCAN_MAX_RESULTS"), out n) ? n : 50);
         }
 
         public static bool MetasonicInboundSyncEnabled()
