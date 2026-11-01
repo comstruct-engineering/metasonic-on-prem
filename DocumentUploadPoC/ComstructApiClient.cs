@@ -188,12 +188,14 @@ namespace MetasonicDocumentUploadPoC
                 var customBody = customResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 if (customResp.IsSuccessStatusCode)
                 {
+                    Console.WriteLine("    POST /v1/invoices/custom succeeded (" + customMediaType + ").");
                     return customBody;
                 }
+                Console.WriteLine("    Note: POST /v1/invoices/custom returned HTTP " + (int)customResp.StatusCode + ", falling back to POST /v1/workflows/trigger...");
             }
-            catch
+            catch (Exception ex)
             {
-                // Fallback to workflows/trigger below if API key is customer-scoped
+                Console.WriteLine("    Note: POST /v1/invoices/custom failed (" + ex.Message + "), falling back to POST /v1/workflows/trigger...");
             }
 
             // 2. Fallback: POST /v1/workflows/trigger (converts TIFF to PDF if needed for base64document)

@@ -161,7 +161,6 @@ namespace MetasonicDocumentUploadPoC
                 Console.WriteLine("  Note: Could not pre-fetch Comstruct invoice list (" + ex.Message + "), will check per document.");
             }
 
-            Dictionary<string, string> masterProjects = null;
             DateTime maxSeenUtc = lastWatermarkUtc ?? new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             int importedCount = 0;
             int skippedExisting = 0;
@@ -185,8 +184,9 @@ namespace MetasonicDocumentUploadPoC
                     continue;
                 }
 
-                var fullDoc = client.GetDocument(ref loginData, docId, loadItemData: false, smallDocument: false, smallFieldList: false, mergeBackgroundImage: false)
-                    ?? summaryDoc;
+                var fullDoc = (summaryDoc.FieldList != null && summaryDoc.FieldList.Length > 0)
+                    ? summaryDoc
+                    : (client.GetDocument(ref loginData, docId, loadItemData: false, smallDocument: false, smallFieldList: false, mergeBackgroundImage: false) ?? summaryDoc);
 
                 var syncedQualId = DmsEnvironment.MetasonicComstructSyncedQualifierId();
                 if (!string.IsNullOrEmpty(syncedQualId))
@@ -286,24 +286,24 @@ namespace MetasonicDocumentUploadPoC
                 try
                 {
                     // 3. Ensure Supplier exists in Comstruct keyed by creditor_number (or docId if missing)
+                    Console.WriteLine("    [1/4] Ensuring supplier '" + effectiveCreditorNumber + "'...");
                     EnsureSupplierByCreditorNumber(comstruct, effectiveCreditorNumber, effectiveCreditorName);
 
                     // 4. Ensure Project exists in Comstruct keyed by project_number (or docId if missing)
-                    if (masterProjects == null && !string.IsNullOrWhiteSpace(DmsEnvironment.MetasonicProjectsDocClassId()))
-                    {
-                        masterProjects = LoadMasterProjectsMapFromMetasonic(client, ref loginData, DmsEnvironment.MetasonicProjectsDocClassId());
-                    }
-                    EnsureProjectInComstruct(comstruct, docId, effectiveProjectNumber, projectTitle, masterProjects);
+                    Console.WriteLine("    [2/4] Ensuring project '" + effectiveProjectNumber + "'...");
+                    EnsureProjectInComstruct(comstruct, docId, effectiveProjectNumber, projectTitle, null);
 
                     // 5. Download original invoice PDF/TIFF from MetaSonic
+                    Console.WriteLine("    [3/4] Downloading attachment from MetaSonic (DocID=" + docId + ")...");
                     var fileTuple = DownloadPrimaryItemFromMetasonic(client, ref loginData, docId, fullDoc);
                     if (fileTuple == null || fileTuple.Item1 == null || fileTuple.Item1.Length == 0)
                     {
                         Console.WriteLine("    Warning: MetaSonic document " + docId + " has no downloadable file attachment yet — skipping until next run.");
                         continue;
                     }
+                    Console.WriteLine("    Downloaded '" + fileTuple.Item2 + "' (" + fileTuple.Item1.Length + " bytes).");
 
-                    // 6. Trigger workflow in Comstruct via POST /v1/workflows/trigger (without accounts mapping)
+                    // 6. Upload invoice to Comstruct
                     var invoiceDateIso = FormatDateIso(invoiceDateRaw) ?? FormatDateIso(fullDoc.CreationDate) ?? DateTime.UtcNow.ToString("yyyy-MM-dd");
                     var dueDateIso = FormatDateIso(dueDateRaw);
                     var receiptDateIso = FormatDateIso(receiptDateRaw) ?? FormatDateIso(fullDoc.CreationDate);
@@ -311,6 +311,7 @@ namespace MetasonicDocumentUploadPoC
                     var grossAmount = ParseAmount(grossAmountStr);
                     var taxAmount = ParseAmount(taxAmountStr);
 
+                    Console.WriteLine("    [4/4] Uploading invoice to Comstruct (external_id='" + docId + "')...");
                     comstruct.TriggerInvoiceWorkflow(
                         documentId: docId,
                         fileBytes: fileTuple.Item1,
@@ -330,7 +331,7 @@ namespace MetasonicDocumentUploadPoC
                         comment: commentVal,
                         accounts: null);
 
-                    Console.WriteLine("    Triggered Comstruct workflow for MetaSonic doc " + docId + " (external_id='" + docId + "', creditor_number='" + effectiveCreditorNumber + "').");
+                    Console.WriteLine("    ✓ Uploaded MetaSonic doc " + docId + " (external_id='" + docId + "', creditor_number='" + effectiveCreditorNumber + "').");
                     knownExternalIds.Add(docId);
                     state.ImportedMetasonicDocIds.Add(docId);
                     importedCount++;
