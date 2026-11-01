@@ -1,18 +1,25 @@
-# Comstruct ↔ MetaSonic DMS Bidirectional Sync (.NET / C#)
+# Comstruct ↔ MetaSonic DMS On-Premise Sync (.NET / C#)
 
-Leichtgewichtiger, bidirektionaler Hintergrund-Worker (`DocumentUploadPoC\run.bat`) für Windows Server zur vollautomatischen Synchronisation zwischen **MetaSonic Scanview DMS** und **Comstruct**:
+Bidirektionaler On-Premise-Synchronisations-Worker für Windows (`DocumentUploadPoC/`) sowie gebündelte C#-Referenzbeispiele (`examples/`) zur Anbindung von **Comstruct** an das **MetaSonic Scanview DMS** (für **BRZ 7**, **BRZ 8** und **BRZ 365**).
 
-1. **Phase 1 — MetaSonic → Comstruct (Rechnungs-Import via `POST /v1/workflows/trigger` & Auto-Anlage von Kreditor/Projekt):**
-   - Prüft in MetaSonic alle Rechnungen in `METASONIC_DOC_CLASS_ID`, die seit dem letzten gespeicherten Zeitstempel (`lastMetasonicCheckAt` in `.dms-worker-state.json`) erstellt oder aktualisiert wurden.
-   - Prüft für jedes MetaSonic-Dokument, ob die Rechnung bereits in Comstruct existiert (anhand `external_id = <MetaSonic-DocumentID>`).
-   - Prüft, ob **Lieferant (`creditor_number`)** und **Projekt (`project_number`)** bereits in Comstruct existieren; falls nicht, werden sie automatisch in Comstruct angelegt (mit `creditor_number` bzw. `project_number` / `documentId` als `external_id`, inkl. automatischer Namensauflösung über die MetaSonic-Kostenstellenklasse `89035003`).
-   - Lädt das Rechnungs-PDF/-TIFF aus MetaSonic herunter und übergibt die Rechnung samt Qualifizierern, Kreditorennummer (`creditor_number`) und eventuellen Kontierungszeilen (`GetAccountingTable`) über **`POST /v1/workflows/trigger`** mit der MetaSonic-`documentId` als `external_id` an Comstruct.
+Eine vollständige fachliche Übersicht finden Sie im Comstruct Knowledge-Base-Artikel:
+**[BRZ und Metasonic DMS an comstruct anbinden: Rechnungen, Lieferscheine und Stammdaten synchronisieren](https://knowledge.comstruct.com/articles/1464016790-brz-metasonic-x-comstruct-anbindung)**
 
-2. **Phase 2 — Comstruct → MetaSonic (Rückübertragung geprüfter Rechnungen mit Stempel):**
-   - Prüft in Comstruct alle Rechnungen im Status `CHECKED` (`COMSTRUCT_DMS_QUEUE_STATUS`), die seit dem letzten gespeicherten Zeitstempel (`lastComstructCheckAt` in `.dms-worker-state.json`) aktualisiert wurden und noch nicht als verarbeitet (`external_status = SYNCED`) markiert sind.
+---
+
+## Funktionsweise des Bidirektionalen Sync-Workers (`DocumentUploadPoC\run.bat`)
+
+1. **Phase 1 — MetaSonic → Comstruct (Rechnungs-Import & Auto-Anlage von Kreditor/Projekt):**
+   - Prüft in MetaSonic die neuesten Rechnungen in `METASONIC_DOC_CLASS_ID`, die seit dem letzten gespeicherten Zeitstempel (`lastMetasonicCheckAt` in `.dms-worker-state.json`) erstellt oder aktualisiert wurden.
+   - Prüft für jedes MetaSonic-Dokument, ob die Rechnung bereits in Comstruct existiert (`external_id = <MetaSonic-DocumentID>`).
+   - Prüft, ob **Lieferant (`creditor_number`)** und **Projekt (`project_number`)** bereits in Comstruct existieren; falls nicht, werden sie automatisch in Comstruct angelegt (`POST /v1/suppliers` bzw. `POST /v1/projects`, mit `documentId` als Fallback).
+   - Lädt das Original-Rechnungs-PDF/-TIFF aus MetaSonic herunter und überträgt die Rechnung mit der MetaSonic-`documentId` als `external_id` nach Comstruct (`POST /v1/invoices/custom` bzw. `POST /v1/workflows/trigger`).
+
+2. **Phase 2 — Comstruct → MetaSonic (Rückübertragung geprüfter Rechnungen mit Prüfstempel):**
+   - Prüft in Comstruct alle Rechnungen mit gesetzter `external_id` im Status `CHECKED` (`COMSTRUCT_DMS_QUEUE_STATUS`), die seit `lastComstructCheckAt` aktualisiert wurden und noch nicht als verarbeitet (`external_status = SYNCED`) markiert sind.
    - Lädt das geprüfte PDF **inklusive Comstruct-Prüfstempel (`overlay=true`) und Annotationen (`annotations=true`)** herunter.
-   - Hängt das gestempelte PDF per `AddItem` als zusätzliches Dokument (`<Originalname>_geprueft_von_comstruct.pdf`) an den MetaSonic-Beleg an (das Originaldokument bleibt unverändert).
-   - Markiert die Rechnung in Comstruct über `PATCH /v1/invoices/{id}/external-status` mit `{"external_status": "SYNCED"}` als verarbeitet und speichert den neuen Zeitstempel persistent in `.dms-worker-state.json`.
+   - Hängt das gestempelte PDF per `AddItem` als zusätzliches Dokument (`<Originalname>_geprueft_von_comstruct.pdf`) an den MetaSonic-Beleg an.
+   - Markiert die Rechnung in Comstruct über `PATCH /v1/invoices/{id}/external-status` (`{"external_status": "SYNCED"}`) als verarbeitet und speichert den Zeitstempel persistent in `.dms-worker-state.json`.
 
 ---
 
@@ -26,98 +33,69 @@ copy config.env.example config.env
 notepad config.env
 ```
 
-Es müssen lediglich **5 Pflichtfelder** ausgefüllt werden (alle weiteren Einstellungen haben sinnvolle Standardwerte und erkennen Feldnamen in MetaSonic automatisch):
+Tragen Sie Ihre Zugangsdaten in `DocumentUploadPoC\config.env` ein:
 
 ```ini
-# 1. Comstruct API
-COMSTRUCT_API_KEY=ihr_comstruct_api_key
+COMSTRUCT_API_KEY=<ihr_comstruct_api_key>
 COMSTRUCT_NEST_URL=https://api.comstruct.com
 
-# 2. MetaSonic DMS
-METASONIC_ENDPOINT=http://IHR_METASONIC_HOST:8089/ScanviewWebservice.svc
-METASONIC_USER=SVPADM
-METASONIC_PASSWORD=ihr_passwort
-METASONIC_DB=BRZARCHIVMP
+METASONIC_ENDPOINT=http://<ihr_metasonic_host>:8089/ScanviewWebservice.svc
+METASONIC_USER=<ihr_metasonic_user>
+METASONIC_PASSWORD=<ihr_passwort>
+METASONIC_DB=<ihre_metasonic_db>
 
-# 3. MetaSonic Dokumentenklassen
-METASONIC_DOC_CLASS_ID=1
-METASONIC_PROJECTS_DOC_CLASS_ID=89035003
+METASONIC_DOC_CLASS_ID=<rechnungs_doc_class_id>
 ```
 
-### Schritt 2: Manuell testen (`run.bat`)
+### Schritt 2: Dokumentenklasse ermitteln & Dry-Run testen (`run.bat`)
+
+Standardmäßig ist der **Dry-Run-Modus (`DMS_WORKER_DRY_RUN=true`)** aktiv, sodass beim ersten Start keine Daten verändert werden:
 
 ```cmd
 cd DocumentUploadPoC
 
-REM Optional: Dry-Run (Simulationsmodus ohne Schreibzugriffe) in config.env aktivieren:
-REM DMS_WORKER_DRY_RUN=true
+REM 1. Rechnungs-Dokumentenklasse & verfügbare Qualifizierer-Felder in MetaSonic ermitteln:
+find-invoices.bat
 
-run.bat
+REM 2. Bidirektionalen Sync im Dry-Run testen (nur Vorschau):
+run.bat --dry-run
+
+REM 3. Produktiven Sync ausführen (oder DMS_WORKER_DRY_RUN=false in config.env setzen):
+run.bat worker --live
 ```
 
-`run.bat` kompiliert das Projekt beim ersten Start automatisch (nutzt den auf jedem Windows Server vorinstallierten `.NET Framework 4`-Compiler – keine Visual Studio Installation erforderlich) und führt nacheinander **Phase 1 (MetaSonic → Comstruct)** und **Phase 2 (Comstruct → MetaSonic)** aus.
-
-Bei Bedarf können beide Richtungen auch einzeln gestartet werden:
-```cmd
-run.bat inbound     REM Nur Phase 1: MetaSonic -> Comstruct
-run.bat outbound    REM Nur Phase 2: Comstruct -> MetaSonic
-```
+`run.bat` kompiliert das Projekt beim ersten Start automatisch (nutzt MSBuild oder den auf jedem Windows Server vorinstallierten `.NET Framework 4.0 csc.exe`-Compiler).
 
 ### Schritt 3: Automatische Ausführung alle 5 Minuten (Windows Aufgabenplanung)
 
-1. **Aufgabenplanung (`taskschd.msc`)** öffnen → **Aufgabe erstellen...**
-2. Reiter **Allgemein**:
-   - Name: `Comstruct MetaSonic Sync`
-   - Option **Unabhängig von der Benutzeranmeldung ausführen** aktivieren
-3. Reiter **Trigger**:
-   - **Neu...** → Täglich → **Wiederholen jede: 5 Minuten** für die Dauer **Unbegrenzt**
-4. Reiter **Aktionen**:
-   - **Neu...** → Aktion: **Programm starten**
-   - **Programm/Skript:** `C:\Pfad\zu\metasonic-on-prem\DocumentUploadPoC\run.bat`
-   - **Starten in:** `C:\Pfad\zu\metasonic-on-prem\DocumentUploadPoC`
+Für den produktiven Betrieb setzen Sie `DMS_WORKER_DRY_RUN=false` in `config.env` und richten eine Aufgabe in der **Windows Aufgabenplanung (`taskschd.msc`)** ein:
+- **Trigger:** Täglich → **Wiederholen jede: 5 Minuten** (Dauer: Unbegrenzt)
+- **Aktion:** Programm starten → `C:\Pfad\zu\metasonic-on-prem\DocumentUploadPoC\run.bat` (Starten in: `C:\Pfad\zu\metasonic-on-prem\DocumentUploadPoC`)
 
 ---
 
-## Persistenz des letzten erfolgreichen Laufs (`.dms-worker-state.json`)
+## Projektstruktur
 
-Der Worker speichert seinen Zustand nach jeder erfolgreich übertragenen Rechnung automatisch in der lokalen Datei `DocumentUploadPoC\.dms-worker-state.json`:
-
-```json
-{
-  "lastMetasonicCheckAt": "2026-10-31T14:00:00.0000000Z",
-  "lastComstructCheckAt": "2026-10-31T14:05:00.0000000Z",
-  "lastCheckedAt": "2026-10-31T14:05:00.0000000Z",
-  "importedMetasonicDocIds": ["1527018", "1527019"]
-}
 ```
-
-- **`lastMetasonicCheckAt`**: Zeitstempel der zuletzt aus MetaSonic geprüften/importierten Rechnung.
-- **`lastComstructCheckAt`**: Zeitstempel (`updated_at`) der zuletzt aus Comstruct nach MetaSonic geschriebenen geprüften Rechnung.
-- **`importedMetasonicDocIds`**: Lokaler Cache bereits importierter MetaSonic-Dokument-IDs (zusätzlich zur Live-Prüfung gegen die Comstruct-API).
-
----
-
-## Hilfreiche Diagnose-Befehle (`brz-read.bat`)
-
-Falls Sie Dokumentenklassen, Qualifizierer oder Kostenstellen in MetaSonic inspizieren möchten:
-
-```cmd
-cd DocumentUploadPoC
-
-REM MetaSonic-Login testen:
-brz-read.bat dms-login
-
-REM Alle Dokumentenklassen & Qualifizierer-IDs in MetaSonic anzeigen:
-brz-read.bat dms-classes
-
-REM Alle Elemente einer Dokumentenklasse (z. B. 89035003 Kostenstellen) auflisten & als CSV speichern:
-brz-read.bat dms-list 89035003 kostenstellen.csv
-
-REM Alle Kostenstellen aus 89035003 einmalig komplett nach Comstruct synchronisieren:
-brz-read.bat dms-sync-projects 89035003
-
-REM Einzelnes MetaSonic-Dokument inkl. aller Felder & Dateien inspizieren:
-brz-read.bat dms-inspect <DocID>
+metasonic-on-prem/
+├── DocumentUploadPoC/                  # Produktiver Bidirektionaler Sync-Worker & DMS-Inspector
+│   ├── run.bat                         # Haupt-Startskript (kompiliert bei Bedarf & startet den Worker)
+│   ├── find-invoices.bat               # Ermittelt die Rechnungs-DocClass-ID & alle Qualifizierer-Felder
+│   ├── build.bat                       # Build-Skript (MSBuild oder Windows .NET 4.0 csc.exe)
+│   ├── config.env.example              # Vorlage für config.env
+│   ├── Program.cs                      # CLI-Einstiegspunkt (worker, inbound, outbound, find-invoices, ...)
+│   ├── DmsUploadWorker.cs              # Bidirektionale Synchronisationslogik + State-Persistenz
+│   ├── ComstructApiClient.cs           # HTTP-Client für die Comstruct REST-API
+│   ├── DmsEnvironment.cs               # Auslesen von config.env und Umgebungsvariablen
+│   ├── MetasonicInspectHelper.cs       # Diagnose- und Inspektionsfunktionen für MetaSonic
+│   ├── MetasonicSearchHelper.cs        # WCF-Suchfunktionen
+│   ├── MetasonicUploadHelper.cs        # WCF-Upload-, TIFF->PDF- und Qualifizierer-Helfer
+│   └── ScanviewWebservice/Reference.cs # Generierter MetaSonic Scanview WCF-Client
+├── examples/                           # Gebündelte Code-Beispiele & optionale BRZ-Helfer
+│   ├── 01-metasonic-wcf/               # C#-Beispiele für direkte MetaSonic WCF-Aufrufe
+│   ├── 02-comstruct-workflow/          # C#-Beispiel für Rechnungs-Upload inkl. Auto-Upsert
+│   └── 03-brz-masterdata/              # Optionale BRZ SQL/ODBC- und OData-Stammdaten-Skripte
+└── MetasonicFormular.sln               # Visual Studio Solution
 ```
 
 ## Lizenz

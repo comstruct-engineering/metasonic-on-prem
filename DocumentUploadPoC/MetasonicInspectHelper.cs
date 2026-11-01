@@ -567,7 +567,7 @@ namespace MetasonicDocumentUploadPoC
         }
 
         /// <summary>
-        /// Lists all documents/elements in a specific MetaSonic DocClass (e.g. 89035003 Kostenstellen),
+        /// Lists all documents/elements in a specific MetaSonic DocClass,
         /// displays their fields/qualifiers, and optionally exports them to a CSV file or syncs them to Comstruct.
         /// </summary>
         public static int ListDocClassElements(string docClassId, string csvOutputPath = null, bool syncToComstruct = false)
@@ -575,7 +575,7 @@ namespace MetasonicDocumentUploadPoC
             Console.WriteLine("=== MetaSonic DocClass Elements Listing (DocClass=" + docClassId + ") ===\n");
             if (string.IsNullOrWhiteSpace(docClassId))
             {
-                Console.WriteLine("ERROR: DocClassID is required (e.g. 89035003).");
+                Console.WriteLine("ERROR: DocClassID is required.");
                 return 1;
             }
 
@@ -882,7 +882,7 @@ namespace MetasonicDocumentUploadPoC
                             var fl = fn.ToLowerInvariant();
                             var fid = f.ID ?? "";
 
-                            if (fid == "89900207" || fid == "89000207" || fl.Contains("kreditor") || fl.Contains("lieferant") || fl.Contains("belegnr") || fl.Contains("belegnummer") || fl.Contains("rechnungsnummer") || fl.Contains("netto") || fl.Contains("brutto") || fl.Contains("betrag") || fl.Contains("sachlich") || fl.Contains("preislich") || fl.Contains("druckjob"))
+                            if (fl.Contains("kreditor") || fl.Contains("lieferant") || fl.Contains("belegnr") || fl.Contains("belegnummer") || fl.Contains("rechnungsnummer") || fl.Contains("netto") || fl.Contains("brutto") || fl.Contains("betrag") || fl.Contains("sachlich") || fl.Contains("preislich") || fl.Contains("druckjob"))
                             {
                                 score += 15;
                                 matchedFields.Add(fid + ":" + fn);

@@ -49,8 +49,6 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
-    <Compile Include="BrzMasterDataWorker.cs" />
-    <Compile Include="BrzOdataClient.cs" />
     <Compile Include="ComstructApiClient.cs" />
     <Compile Include="DmsEnvironment.cs" />
     <Compile Include="DmsUploadWorker.cs" />

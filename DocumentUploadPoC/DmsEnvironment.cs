@@ -23,7 +23,6 @@ namespace MetasonicDocumentUploadPoC
             {
                 ServicePointManager.Expect100Continue = true;
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
-                // Also enable TLS 1.3 (0x3000 = 12288) if supported by the underlying Windows Schannel
                 try
                 {
                     ServicePointManager.SecurityProtocol |= (SecurityProtocolType)12288;
@@ -105,7 +104,7 @@ namespace MetasonicDocumentUploadPoC
 
         public static string ComstructTenant()
         {
-            return Env("COMSTRUCT_TENANT", "020000");
+            return Env("COMSTRUCT_TENANT", "default");
         }
 
         public static string QueueStatus()
@@ -122,11 +121,6 @@ namespace MetasonicDocumentUploadPoC
         {
             int n;
             return Math.Min(500, Math.Max(1, int.TryParse(Env("COMSTRUCT_DMS_LIMIT"), out n) ? n : 50));
-        }
-
-        public static string UpdatedAfterParam()
-        {
-            return Env("COMSTRUCT_DMS_UPDATED_AFTER_PARAM", "updated_after");
         }
 
         public static string PatchPathTemplate()
@@ -180,17 +174,12 @@ namespace MetasonicDocumentUploadPoC
 
         public static string MetasonicDocClassId()
         {
-            return Env("METASONIC_DOC_CLASS_ID", "89008006");
+            return Env("METASONIC_DOC_CLASS_ID", "1");
         }
 
         public static string MetasonicProjectsDocClassId()
         {
-            return Env("METASONIC_PROJECTS_DOC_CLASS_ID", "89035003");
-        }
-
-        public static string MetasonicSuppliersDocClassId()
-        {
-            return Env("METASONIC_SUPPLIERS_DOC_CLASS_ID");
+            return Env("METASONIC_PROJECTS_DOC_CLASS_ID");
         }
 
         public static string MetasonicComstructQualifierId()
@@ -218,52 +207,52 @@ namespace MetasonicDocumentUploadPoC
 
         public static string QualifierCreditorNumber()
         {
-            return Env("METASONIC_QUAL_CREDITOR_NUMBER", Env("METASONIC_QUAL_SUPPLIER_NUMBER", "89000206"));
+            return Env("METASONIC_QUAL_CREDITOR_NUMBER", Env("METASONIC_QUAL_SUPPLIER_NUMBER"));
         }
 
         public static string QualifierCreditorName()
         {
-            return Env("METASONIC_QUAL_CREDITOR_NAME", Env("METASONIC_QUAL_SUPPLIER_NAME", "89000207"));
+            return Env("METASONIC_QUAL_CREDITOR_NAME", Env("METASONIC_QUAL_SUPPLIER_NAME"));
         }
 
         public static string QualifierProjectNumber()
         {
-            return Env("METASONIC_QUAL_PROJECT_NUMBER", "89000104");
+            return Env("METASONIC_QUAL_PROJECT_NUMBER");
         }
 
         public static string QualifierProjectTitle()
         {
-            return Env("METASONIC_QUAL_PROJECT_TITLE", "89000105");
+            return Env("METASONIC_QUAL_PROJECT_TITLE");
         }
 
         public static string QualifierInvoiceNumber()
         {
-            return Env("METASONIC_QUAL_INVOICE_NUMBER", "89000115");
+            return Env("METASONIC_QUAL_INVOICE_NUMBER");
         }
 
         public static string QualifierInvoiceDate()
         {
-            return Env("METASONIC_QUAL_INVOICE_DATE", "89000123");
+            return Env("METASONIC_QUAL_INVOICE_DATE");
         }
 
         public static string QualifierDueDate()
         {
-            return Env("METASONIC_QUAL_DUE_DATE", "89000283");
+            return Env("METASONIC_QUAL_DUE_DATE");
         }
 
         public static string QualifierReceiptDate()
         {
-            return Env("METASONIC_QUAL_RECEIPT_DATE", "89000228");
+            return Env("METASONIC_QUAL_RECEIPT_DATE");
         }
 
         public static string QualifierNetAmount()
         {
-            return Env("METASONIC_QUAL_NET_AMOUNT", "89000131");
+            return Env("METASONIC_QUAL_NET_AMOUNT");
         }
 
         public static string QualifierGrossAmount()
         {
-            return Env("METASONIC_QUAL_GROSS_AMOUNT", "89000239");
+            return Env("METASONIC_QUAL_GROSS_AMOUNT");
         }
 
         public static string QualifierTaxAmount()
@@ -271,44 +260,24 @@ namespace MetasonicDocumentUploadPoC
             return Env("METASONIC_QUAL_TAX_AMOUNT");
         }
 
-        public static string QualifierTaxRate()
-        {
-            return Env("METASONIC_QUAL_TAX_RATE", "89000290");
-        }
-
-        public static string QualifierTaxCode()
-        {
-            return Env("METASONIC_QUAL_TAX_CODE", "89000703");
-        }
-
-        public static string QualifierGegenkontoNumber()
-        {
-            return Env("METASONIC_QUAL_GEGENKONTO_NUMBER", "89000208");
-        }
-
-        public static string QualifierCurrency()
-        {
-            return Env("METASONIC_QUAL_CURRENCY", "89000291");
-        }
-
         public static string QualifierTenant()
         {
-            return Env("METASONIC_QUAL_TENANT", "89000001");
+            return Env("METASONIC_QUAL_TENANT");
         }
 
         public static string QualifierPaymentTerm()
         {
-            return Env("METASONIC_QUAL_PAYMENT_TERM", "89000276");
+            return Env("METASONIC_QUAL_PAYMENT_TERM");
         }
 
         public static string QualifierAssignee()
         {
-            return Env("METASONIC_QUAL_ASSIGNEE", "89000737");
+            return Env("METASONIC_QUAL_ASSIGNEE");
         }
 
         public static string QualifierComment()
         {
-            return Env("METASONIC_QUAL_COMMENT", "89000238");
+            return Env("METASONIC_QUAL_COMMENT");
         }
 
         public static string QualifierFilterId()
