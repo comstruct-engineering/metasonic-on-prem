@@ -186,40 +186,96 @@ namespace MetasonicDocumentUploadPoC
                     }
                 }
 
+                // Optional filter (e.g. skip Ausgangsrechnungen where 89000260 contains 'Ausgangsrechnung' or 89000116 contains 'Rechnungsausgangsbuch')
+                var filterQualId = DmsEnvironment.QualifierFilterId();
+                var filterExclude = DmsEnvironment.QualifierFilterExcludeContains();
+                if (!string.IsNullOrWhiteSpace(filterQualId) && !string.IsNullOrWhiteSpace(filterExclude))
+                {
+                    var fVal = GetFieldVal(fullDoc, filterQualId);
+                    if (!string.IsNullOrWhiteSpace(fVal) && fVal.IndexOf(filterExclude.Trim(), StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        continue;
+                    }
+                }
+
                 // 2. Map MetaSonic qualifiers -> Comstruct /v1/workflows/trigger fields
                 string creditorNumber = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierCreditorNumber(),
-                    "krednr", "kreditorennummer", "kreditornr", "kreditor-nr", "lieferantennr", "lieferantennummer", "creditor_number");
+                    "kontonummer", "adressnummer", "krednr", "kreditorennummer", "kreditornr", "lieferantennr", "lieferantennummer");
+                if (string.IsNullOrWhiteSpace(creditorNumber))
+                {
+                    creditorNumber = GetFieldVal(fullDoc, "89000008");
+                }
+
                 string creditorName = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierCreditorName(),
-                    "kredbezeichnung", "kreditorname", "kreditor", "lieferant", "geschäftspartner", "creditor_name");
+                    "kontobezeichnung", "adressenbezeichnung", "kredbezeichnung", "kreditorname", "kreditor", "lieferant", "geschäftspartner");
+                if (string.IsNullOrWhiteSpace(creditorName))
+                {
+                    creditorName = GetFieldVal(fullDoc, "89000009");
+                }
+
                 string projectNumber = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierProjectNumber(),
-                    "kostenstelle", "kstnr", "kst", "baustelle", "projekt", "project_number");
+                    "kostenstellennummer", "kostenstelle", "kstnr", "kst", "baustelle", "projektnummer");
+                if (string.IsNullOrWhiteSpace(projectNumber))
+                {
+                    projectNumber = GetFieldVal(fullDoc, "89000101");
+                }
+
                 string projectTitle = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierProjectTitle(),
-                    "baustellenbezeichnung", "kostenstellenbezeichnung", "projektname", "kstbezeichnung");
+                    "kostenstellenbezeichnung", "baustellenbezeichnung", "projektbezeichnung", "projektname", "kstbezeichnung");
+
                 string invoiceNumber = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierInvoiceNumber(),
-                    "belegnr", "belegnummer", "rechnungsnummer", "rechnung", "invoice_number");
+                    "rechnungsnummer", "belegnummer", "belegnr", "rechnung");
+                if (string.IsNullOrWhiteSpace(invoiceNumber))
+                {
+                    invoiceNumber = GetFieldVal(fullDoc, "89000202") ?? GetFieldVal(fullDoc, "89000011");
+                }
+
                 string invoiceDateRaw = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierInvoiceDate(),
-                    "belegdatum", "rechnungsdatum", "datum", "invoice_date");
+                    "rechnungsdatum", "belegdatum", "datum");
                 string dueDateRaw = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierDueDate(),
-                    "fällig", "faellig", "fälligkeitsdatum", "netto fällig", "due_date");
+                    "netto fällig am", "fällig", "faellig", "fälligkeitsdatum");
                 string receiptDateRaw = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierReceiptDate(),
-                    "eingangsdatum", "buchungsdatum", "erfassungsdatum", "receipt_date");
+                    "eingangsdatum", "buchungsdatum", "erfassungsdatum");
                 string netAmountStr = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierNetAmount(),
-                    "netto", "nettobetrag", "betrag netto", "betrag", "net_amount");
+                    "netto rechnungssumme", "netto", "nettobetrag", "betrag netto");
                 string grossAmountStr = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierGrossAmount(),
-                    "brutto", "bruttobetrag", "gesamtbetrag", "rechnungsbetrag", "total_amount");
+                    "betrag", "brutto", "bruttobetrag", "gesamtbetrag", "rechnungsbetrag");
                 string taxAmountStr = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierTaxAmount(),
-                    "steuerbetrag", "mwst", "ust", "umsatzsteuer", "total_tax_amount");
+                    "steuerbetrag", "mehrwertsteuer", "mwst", "ust", "umsatzsteuer");
+                string gegenkontoNo = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierGegenkontoNumber(),
+                    "gegenkontonummer", "sachkonto");
+                string taxCodeNo = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierTaxCode(),
+                    "steuerkennzeichen", "mwst_code");
                 string tenantVal = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierTenant(),
-                    "betrnr", "betriebsnummer", "mandant", "buchungskreis", "firma", "tenant");
+                    "betriebsnummer", "betrnr", "mandant", "buchungskreis");
                 string paymentTermVal = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierPaymentTerm(),
-                    "zahlungsbedingung", "zb", "zahlbed");
+                    "zahlungsbedingungen", "zahlungsbedingung", "zb", "zahlbed");
                 string assigneeVal = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierAssignee(),
-                    "prüfer", "pruefer", "bauleiter", "bearbeiter", "empfänger");
+                    "rechnungsprüfer", "prüfer", "pruefer", "bauleiter", "bearbeiter");
                 string commentVal = ResolveFieldByConfigOrName(fullDoc, fieldNames, DmsEnvironment.QualifierComment(),
-                    "bemerkung", "kommentar", "buchungstext", "notiz");
+                    "buchungstext", "betreff/anmerkung", "bemerkung", "kommentar", "notiz");
 
                 // Also inspect MetaSonic AccountingTable (if used) for pre-assigned accounts or fallback project_number
                 var accountingRows = ExtractAccountingRowsFromMetasonic(client, ref loginData, docId, ref projectNumber);
+                if (accountingRows.Count == 0 && !string.IsNullOrWhiteSpace(gegenkontoNo))
+                {
+                    var parsedNet = ParseAmount(netAmountStr);
+                    var parsedGross = ParseAmount(grossAmountStr);
+                    if (parsedNet.HasValue || parsedGross.HasValue)
+                    {
+                        var nv = parsedNet ?? parsedGross.Value;
+                        var gv = parsedGross ?? nv;
+                        var tv = ParseAmount(taxAmountStr) ?? Math.Max(0.0, Math.Round(gv - nv, 2));
+                        var headerAccRow = new Dictionary<string, object>();
+                        headerAccRow["account_number"] = gegenkontoNo.Trim();
+                        headerAccRow["net_amount"] = nv;
+                        headerAccRow["gross_amount"] = gv;
+                        headerAccRow["tax_amount"] = tv;
+                        if (!string.IsNullOrWhiteSpace(projectNumber)) headerAccRow["project_number"] = projectNumber.Trim();
+                        if (!string.IsNullOrWhiteSpace(taxCodeNo)) headerAccRow["tax_code_number"] = taxCodeNo.Trim();
+                        accountingRows.Add(headerAccRow);
+                    }
+                }
 
                 // Resolve effective creditor_number and project_number (falling back to docId if empty on the DMS document)
                 var effectiveCreditorNumber = !string.IsNullOrWhiteSpace(creditorNumber) ? creditorNumber.Trim() : docId;
