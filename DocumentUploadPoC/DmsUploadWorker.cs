@@ -723,13 +723,17 @@ namespace MetasonicDocumentUploadPoC
                 }
 
                 var fileName = BuildPdfFileName(client, ref loginData, metasonicDocId, row, invoiceId, detectedExt);
+                var placeFirst = DmsEnvironment.MetasonicStampedPdfFirst();
                 MetasonicUploadHelper.AppendDocumentPdfItem(
                     client,
                     ref loginData,
                     metasonicDocId,
                     pdf,
-                    fileName);
-                Console.WriteLine("    Appended stamped PDF '" + fileName + "' to MetaSonic document " + metasonicDocId + ".");
+                    fileName,
+                    placeFirst: placeFirst);
+                Console.WriteLine(
+                    "    Added stamped PDF '" + fileName + "' to MetaSonic document " + metasonicDocId +
+                    (placeFirst ? " (as 1st document)." : " (appended at end)."));
 
                 var qualUpdates = new Dictionary<string, string>();
                 var syncedQualId = DmsEnvironment.MetasonicComstructSyncedQualifierId();
@@ -1121,11 +1125,20 @@ namespace MetasonicDocumentUploadPoC
                     var items = client.GetItemList(ref loginData, docId, false, false);
                     if (items != null && items.Length > 0)
                     {
-                        var first = items[0];
-                        var firstName = first.OriginalFileName;
+                        var primary = items.FirstOrDefault(it =>
+                            it != null &&
+                            !string.IsNullOrWhiteSpace(it.OriginalFileName) &&
+                            it.OriginalFileName.IndexOf("geprueft_von_comstruct", StringComparison.OrdinalIgnoreCase) < 0)
+                            ?? items[0];
+                        var firstName = primary.OriginalFileName;
                         if (!string.IsNullOrWhiteSpace(firstName))
                         {
                             var baseName = Path.GetFileNameWithoutExtension(firstName);
+                            var suffixIdx = baseName.IndexOf("_geprueft_von_comstruct", StringComparison.OrdinalIgnoreCase);
+                            if (suffixIdx > 0)
+                            {
+                                baseName = baseName.Substring(0, suffixIdx);
+                            }
                             return SanitizeFilePart(baseName) + "_geprueft_von_comstruct" + sourceExt;
                         }
                     }
