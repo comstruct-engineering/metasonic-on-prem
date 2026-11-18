@@ -465,14 +465,23 @@ namespace MetasonicDocumentUploadPoC
             client.SaveDocument(ref loginData, document);
         }
 
+        private sealed class CachedExistingItem
+        {
+            public string OldItemId;
+            public RequestItem Request;
+            public ResponseNote[] Notes;
+            public bool IsPreviousComstructStamp;
+        }
+
         public static ResponseItem AppendDocumentPdfItem(
             ScanviewWebserviceClient client,
             ref LoginData loginData,
             string docId,
             byte[] fileData,
-            string fileName)
+            string fileName,
+            bool placeFirst = true)
         {
-            var item = new RequestItem
+            var newItem = new RequestItem
             {
                 ItemData = fileData,
                 ItemName = Path.GetFileNameWithoutExtension(fileName),
@@ -480,7 +489,154 @@ namespace MetasonicDocumentUploadPoC
                 ItemTypeNumber = GetItemTypeNumber(fileName)
             };
 
-            return client.AddItem(ref loginData, docId, item);
+            if (!placeFirst)
+            {
+                return client.AddItem(ref loginData, docId, newItem);
+            }
+
+            // Load existing items and their binary content before modifying the document
+            // so we can place the new stamped PDF first and re-append the original item(s) after it.
+            var cachedExisting = new List<CachedExistingItem>();
+            bool canReorder = true;
+
+            try
+            {
+                var existingItems = client.GetItemList(ref loginData, docId, loadItemData: false, mergeBackgroundImage: false)
+                    ?? new ResponseItem[0];
+
+                if (existingItems.Length == 0)
+                {
+                    return client.AddItem(ref loginData, docId, newItem);
+                }
+
+                foreach (var ex in existingItems)
+                {
+                    if (ex == null || string.IsNullOrWhiteSpace(ex.ID)) continue;
+
+                    var origFileName = !string.IsNullOrWhiteSpace(ex.OriginalFileName)
+                        ? ex.OriginalFileName.Trim()
+                        : BuildFallbackFileName(ex);
+                    var isPrevStamp = origFileName.IndexOf("geprueft_von_comstruct", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                      ((ex.ItemName ?? string.Empty).IndexOf("geprueft_von_comstruct", StringComparison.OrdinalIgnoreCase) >= 0);
+
+                    if (isPrevStamp)
+                    {
+                        cachedExisting.Add(new CachedExistingItem
+                        {
+                            OldItemId = ex.ID,
+                            IsPreviousComstructStamp = true
+                        });
+                        continue;
+                    }
+
+                    var bytes = client.GetItemData(ref loginData, ex.ID, mergeBackgroundImage: false);
+                    if (bytes == null || bytes.Length == 0)
+                    {
+                        Console.WriteLine("    Note: Could not read bytes of existing item " + ex.ID + "; appending stamped PDF at the end.");
+                        canReorder = false;
+                        break;
+                    }
+
+                    ResponseNote[] notes = null;
+                    try
+                    {
+                        notes = client.GetItemNotes(ref loginData, ex.ID);
+                    }
+                    catch
+                    {
+                        // Item notes are optional
+                    }
+
+                    var itemName = !string.IsNullOrWhiteSpace(ex.ItemName)
+                        ? ex.ItemName
+                        : Path.GetFileNameWithoutExtension(origFileName);
+
+                    cachedExisting.Add(new CachedExistingItem
+                    {
+                        OldItemId = ex.ID,
+                        IsPreviousComstructStamp = false,
+                        Notes = notes,
+                        Request = new RequestItem
+                        {
+                            ItemData = bytes,
+                            ItemName = itemName,
+                            OriginalFileName = origFileName,
+                            ItemTypeNumber = GetItemTypeNumber(origFileName)
+                        }
+                    });
+                }
+            }
+            catch (Exception prepEx)
+            {
+                Console.WriteLine("    Note: Could not prepare item reordering (" + prepEx.Message + "); appending stamped PDF at the end.");
+                canReorder = false;
+            }
+
+            // 1. Add the new stamped PDF item first (ensures the document always has at least one item)
+            var addedStamped = client.AddItem(ref loginData, docId, newItem);
+
+            if (!canReorder || cachedExisting.Count == 0)
+            {
+                return addedStamped;
+            }
+
+            // 2. Remove each old item and re-append the non-stamp originals after the new stamped PDF
+            foreach (var cached in cachedExisting)
+            {
+                try
+                {
+                    bool deleted = client.DeleteItem(ref loginData, cached.OldItemId);
+                    if (!deleted)
+                    {
+                        Console.WriteLine("    Note: DeleteItem returned false for item " + cached.OldItemId + "; keeping remaining item order as-is.");
+                        break;
+                    }
+                }
+                catch (Exception delEx)
+                {
+                    Console.WriteLine("    Note: Could not delete old item " + cached.OldItemId + " for reordering (" + delEx.Message + "); keeping remaining item order as-is.");
+                    break;
+                }
+
+                if (cached.IsPreviousComstructStamp || cached.Request == null)
+                {
+                    continue;
+                }
+
+                var reAdded = client.AddItem(ref loginData, docId, cached.Request);
+                if (reAdded != null && !string.IsNullOrEmpty(reAdded.ID) && cached.Notes != null && cached.Notes.Length > 0)
+                {
+                    foreach (var n in cached.Notes)
+                    {
+                        if (n == null || string.IsNullOrWhiteSpace(n.Text)) continue;
+                        try
+                        {
+                            client.SaveItemNote(ref loginData, reAdded.ID, new RequestNote { Text = n.Text });
+                        }
+                        catch
+                        {
+                            // best-effort note restore
+                        }
+                    }
+                }
+            }
+
+            return addedStamped;
+        }
+
+        private static string BuildFallbackFileName(ResponseItem item)
+        {
+            var baseName = !string.IsNullOrWhiteSpace(item.ItemName) ? item.ItemName.Trim() : ("item_" + item.ID);
+            var ext = !string.IsNullOrWhiteSpace(item.FileExtension) ? item.FileExtension.Trim() : ".pdf";
+            if (!ext.StartsWith(".", StringComparison.Ordinal))
+            {
+                ext = "." + ext;
+            }
+            if (baseName.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+            {
+                return baseName;
+            }
+            return baseName + ext;
         }
     }
 }

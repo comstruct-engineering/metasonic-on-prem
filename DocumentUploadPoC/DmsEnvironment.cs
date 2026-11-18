@@ -152,6 +152,18 @@ namespace MetasonicDocumentUploadPoC
             return true;
         }
 
+        public static bool MetasonicStampedPdfFirst()
+        {
+            var v = Env("METASONIC_STAMPED_PDF_FIRST", "true");
+            if (string.Equals("0", v, StringComparison.Ordinal) ||
+                string.Equals("false", v, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
         public static string MetasonicEndpoint()
         {
             return Env("METASONIC_ENDPOINT");
