@@ -55,6 +55,7 @@
     <Compile Include="MetasonicInspectHelper.cs" />
     <Compile Include="MetasonicSearchHelper.cs" />
     <Compile Include="MetasonicUploadHelper.cs" />
+    <Compile Include="SelfTestRunner.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="ScanviewWebservice\Reference.cs" />
   </ItemGroup>

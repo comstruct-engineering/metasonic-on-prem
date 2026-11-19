@@ -49,6 +49,11 @@ namespace MetasonicDocumentUploadPoC
                 return 0;
             }
 
+            if (mode == "test" || mode == "self-test" || mode == "--test")
+            {
+                return SelfTestRunner.RunAll();
+            }
+
             if (mode == "worker" || mode == "dms-worker" || mode == "sync" || string.IsNullOrEmpty(mode))
             {
                 return DmsUploadWorker.Run();
