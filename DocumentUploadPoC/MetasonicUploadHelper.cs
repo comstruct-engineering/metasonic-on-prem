@@ -608,10 +608,10 @@ namespace MetasonicDocumentUploadPoC
                 {
                     foreach (var n in cached.Notes)
                     {
-                        if (n == null || string.IsNullOrWhiteSpace(n.Text)) continue;
+                        if (n == null || string.IsNullOrWhiteSpace(n.NoteText)) continue;
                         try
                         {
-                            client.SaveItemNote(ref loginData, reAdded.ID, new RequestNote { Text = n.Text });
+                            client.SaveItemNote(ref loginData, reAdded.ID, new RequestNote { Name = n.Name, NoteText = n.NoteText });
                         }
                         catch
                         {

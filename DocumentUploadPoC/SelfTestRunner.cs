@@ -178,7 +178,7 @@ namespace MetasonicDocumentUploadPoC
                 Assert(origDataAfter.SequenceEqual(origBytes), "Original item binary content must be preserved");
 
                 var origNotesAfter = client.GetItemNotes(ref login, itemsAfter1[1].ID);
-                Assert(origNotesAfter != null && origNotesAfter.Length == 1 && origNotesAfter[0].Text == "Original Scan Note",
+                Assert(origNotesAfter != null && origNotesAfter.Length == 1 && origNotesAfter[0].NoteText == "Original Scan Note",
                     "Original item notes must be preserved after reordering");
 
                 // 2. Re-run stamped PDF upload (idempotency: replaces previous stamp, keeps 2 items total)
@@ -405,7 +405,7 @@ namespace MetasonicDocumentUploadPoC
                 _itemNotes[itemId] = new List<ResponseNote>();
                 if (!string.IsNullOrEmpty(initialNote))
                 {
-                    _itemNotes[itemId].Add(new ResponseNote { ID = "N1", Text = initialNote });
+                    _itemNotes[itemId].Add(new ResponseNote { ID = "N1", NoteText = initialNote });
                 }
             }
 
@@ -529,7 +529,12 @@ namespace MetasonicDocumentUploadPoC
             public bool SaveItemNote(ref LoginData loginData, string itemId, RequestNote note)
             {
                 if (!_itemNotes.ContainsKey(itemId)) _itemNotes[itemId] = new List<ResponseNote>();
-                _itemNotes[itemId].Add(new ResponseNote { ID = Guid.NewGuid().ToString("N"), Text = note != null ? note.Text : "" });
+                _itemNotes[itemId].Add(new ResponseNote
+                {
+                    ID = Guid.NewGuid().ToString("N"),
+                    Name = note != null ? note.Name : null,
+                    NoteText = note != null ? note.NoteText : string.Empty
+                });
                 return true;
             }
 
