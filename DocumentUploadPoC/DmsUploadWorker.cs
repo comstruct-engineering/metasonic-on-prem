@@ -50,6 +50,122 @@ namespace MetasonicDocumentUploadPoC
             return RunBidirectional(runPhase1: false, runPhase2: true);
         }
 
+        /// <summary>
+        /// Resets sync state for a specific MetaSonic Document ID (or Comstruct Invoice ID), or all recent checked
+        /// invoices if <paramref name="targetId"/> is null/empty, and re-runs the sync (including placing the
+        /// stamped PDF as the 1st document in MetaSonic even if <c>external_status</c> was already <c>SYNCED</c>).
+        /// </summary>
+        public static int RunResync(string targetId = null)
+        {
+            var dry = DmsEnvironment.DmsWorkerDryRun();
+            var processedStatus = DmsEnvironment.ProcessedExternalStatus();
+            var statePath = DmsEnvironment.DmsStateFile();
+            var state = LoadState(statePath);
+            var cleanTarget = !string.IsNullOrWhiteSpace(targetId) &&
+                              !string.Equals(targetId.Trim(), "--all", StringComparison.OrdinalIgnoreCase) &&
+                              !string.Equals(targetId.Trim(), "all", StringComparison.OrdinalIgnoreCase)
+                ? targetId.Trim()
+                : null;
+
+            Console.WriteLine("=== MetaSonic ↔ Comstruct Resync (" + (cleanTarget != null ? ("Target=" + cleanTarget) : "All Checked Invoices") + ", DryRun=" + dry + ") ===\n");
+
+            if (cleanTarget != null)
+            {
+                state.ImportedMetasonicDocIds.Remove(cleanTarget);
+            }
+            else
+            {
+                state.LastMetasonicCheckAt = null;
+                state.LastComstructCheckAt = null;
+                state.ImportedMetasonicDocIds.Clear();
+            }
+
+            if (!dry)
+            {
+                SaveState(statePath, state);
+            }
+
+            using (var comstruct = new ComstructApiClient())
+            {
+                var client = CreateMetasonicClient();
+                var loginData = new LoginData
+                {
+                    AutoLogin = true,
+                    NoSession = true,
+                    UseSSO = false,
+                    Username = DmsEnvironment.MetasonicUser(),
+                    Password = DmsEnvironment.MetasonicPassword(),
+                    LoginDatabaseName = DmsEnvironment.MetasonicDatabase()
+                };
+
+                Console.WriteLine("[Connect] Logging into MetaSonic (" + DmsEnvironment.MetasonicEndpoint() + ")...");
+                client.Login(ref loginData);
+                Console.WriteLine("[Connect] Connected to MetaSonic as '" + DmsEnvironment.MetasonicUser() + "'.\n");
+
+                if (!string.IsNullOrEmpty(cleanTarget))
+                {
+                    var syncedQualId = DmsEnvironment.MetasonicComstructSyncedQualifierId();
+                    if (!string.IsNullOrEmpty(syncedQualId) && !dry)
+                    {
+                        try
+                        {
+                            MetasonicUploadHelper.SetDocumentQualifiers(
+                                client,
+                                ref loginData,
+                                cleanTarget,
+                                new Dictionary<string, string> { { syncedQualId, string.Empty } });
+                        }
+                        catch
+                        {
+                            // ignore if targetId is a Comstruct UUID rather than MetaSonic DocID
+                        }
+                    }
+                }
+
+                // Check if the invoice is in Comstruct (CHECKED queue) and force re-upload + reordering in MetaSonic
+                var fromApi = comstruct.ListInvoiceRowsForQueue();
+                var matchingChecked = fromApi
+                    .Where(r =>
+                    {
+                        var extId = (GetStr(r, "external_id") ?? string.Empty).Trim();
+                        var invId = (GetStr(r, "id") ?? string.Empty).Trim();
+                        var invNum = (GetStr(r, "invoice_number") ?? string.Empty).Trim();
+                        if (string.IsNullOrEmpty(extId)) return false;
+                        if (cleanTarget == null) return true;
+                        return string.Equals(extId, cleanTarget, StringComparison.OrdinalIgnoreCase) ||
+                               string.Equals(invId, cleanTarget, StringComparison.OrdinalIgnoreCase) ||
+                               string.Equals(invNum, cleanTarget, StringComparison.OrdinalIgnoreCase);
+                    })
+                    .ToList();
+
+                if (matchingChecked.Count > 0)
+                {
+                    Console.WriteLine("Found " + matchingChecked.Count + " checked invoice(s) in Comstruct to re-sync to MetaSonic:");
+                    foreach (var row in matchingChecked)
+                    {
+                        if (dry)
+                        {
+                            Console.WriteLine("  [dry-run] Would re-upload stamped PDF (as 1st document) for Comstruct invoice " +
+                                              GetStr(row, "id") + " -> MetaSonic Doc=" + GetStr(row, "external_id"));
+                        }
+                        else
+                        {
+                            ProcessOneCheckedInvoice(comstruct, client, ref loginData, row, processedStatus);
+                        }
+                    }
+                }
+                else
+                {
+                    Console.WriteLine("No matching CHECKED invoice found in Comstruct — running Phase 1 & Phase 2 sync...");
+                    RunPhase1MetasonicToComstruct(comstruct, client, ref loginData, state, statePath, dry);
+                    RunPhase2ComstructToMetasonic(comstruct, client, ref loginData, state, statePath, dry);
+                }
+            }
+
+            Console.WriteLine("\n=== Resync completed. ===");
+            return 0;
+        }
+
         private static int RunBidirectional(bool runPhase1, bool runPhase2)
         {
             var dry = DmsEnvironment.DmsWorkerDryRun();

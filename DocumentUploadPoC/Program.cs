@@ -69,6 +69,12 @@ namespace MetasonicDocumentUploadPoC
                 return DmsUploadWorker.RunOutboundOnly();
             }
 
+            if (mode == "resync" || mode == "reset" || mode == "dms-resync")
+            {
+                var targetId = positional.Count > 1 ? positional[1] : null;
+                return DmsUploadWorker.RunResync(targetId);
+            }
+
             if (mode == "dms-find-invoices" || mode == "find-invoices" || mode == "dms-collections")
             {
                 return MetasonicInspectHelper.FindInvoiceCollections();
@@ -121,6 +127,7 @@ SYNC COMMANDS:
   worker                       Run bidirectional sync (Phase 1: MetaSonic -> Comstruct, Phase 2: Comstruct -> MetaSonic)
   inbound                      Run Phase 1 only (import new/updated invoices from MetaSonic into Comstruct)
   outbound                     Run Phase 2 only (append stamped PDFs for checked Comstruct invoices to MetaSonic)
+  resync [docId]               Reset state and re-sync a specific MetaSonic DocID (or all checked invoices) with 1st-item ordering
 
 INSPECTION & DISCOVERY COMMANDS:
   find-invoices                Find the MetaSonic invoice DocClass ID and list all available qualifier fields
