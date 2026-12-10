@@ -23,6 +23,10 @@ config.env
 
 # Runtime / worker state
 .dms-worker-state.json
+.brz-booking-state.json
+# Local diagnostics/exports that may contain customer data
+brz-*.txt
+brz-*.csv
 
 # Logs and diagnostics
 *.log

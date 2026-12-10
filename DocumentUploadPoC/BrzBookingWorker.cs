@@ -24,7 +24,9 @@ namespace MetasonicDocumentUploadPoC
     ///     MetaSonic via BRZ_BOOKING_CORRELATION_QUALIFIER_ID).
     ///   - Batch mode refuses to start without BRZ_BOOKING_UPDATED_AFTER (or an existing state file), so a first
     ///     run never books the whole backlog of already-checked invoices.
-    ///   - Does not change external_status in Comstruct, so the PDF sync (worker/outbound) is unaffected.
+    ///   - After a successful booking, writes external_status (default SYNCED) and the MetaSonic DocID back to
+    ///     Comstruct, so neither brz-booking nor the PDF sync (worker/outbound) processes the invoice again.
+    ///     Invoices already at that external_status are skipped.
     /// </summary>
     internal static class BrzBookingWorker
     {
@@ -69,7 +71,19 @@ namespace MetasonicDocumentUploadPoC
             new[] { "SkontoProzente1",         "SkontoProzente1" },
             new[] { "FaelligAm1",              "fällig am (1)" },
             new[] { "SkontierfaehigerBetrag",  "SkontierfähigerBetrag", "Skontierfähiger Betrag" },
-            new[] { "IBAN",                    "IBAN" }
+            new[] { "IBAN",                    "IBAN" },
+            new[] { "BIC",                     "BIC" },
+            new[] { "Anwendungskuerzel",       "Anwendungskürzel" },
+            new[] { "Adressart",               "Adressart" },
+            new[] { "Belegkreisnummer",        "Belegkreisnummer" },
+            new[] { "Belegkreisbezeichnung",   "Belegkreisbezeichnung" },
+            new[] { "Sammelkontotyp",          "Sammelkontotyp" },
+            new[] { "Kostenstellenkurzname",   "Kostenstellenkurzname" },
+            new[] { "KstVerbBetrieb",          "Kostenstellenverbbetriebsnr" },
+            new[] { "Projektkurzname",         "Projektkurzname" },
+            new[] { "SkontoBetrag1",           "Skonto Betrag (1)" },
+            new[] { "Merkmal",                 "Merkmal" },
+            new[] { "Zahlsperre",              "Zahlsperre" }
         };
 
         public static int Run(string invoiceIdArg)
@@ -119,6 +133,7 @@ namespace MetasonicDocumentUploadPoC
                     {
                         var id = Str(row, "id");
                         if (string.IsNullOrEmpty(id) || booked.ContainsKey(id)) continue;
+                        if (AlreadyWrittenBack(row)) continue;
                         var ts = ParseUtc(Str(row, "updated_at") ?? Str(row, "created_at"));
                         if (cutoff.HasValue && ts.HasValue && ts.Value < cutoff.Value) continue;
                         invoiceIds.Add(id);
@@ -186,6 +201,22 @@ namespace MetasonicDocumentUploadPoC
                 return null;
             }
 
+            if (AlreadyWrittenBack(invoice))
+            {
+                Console.WriteLine("    Comstruct external_status is '" + Str(invoice, "external_status") + "' — already synced/booked, skipping.");
+                return null;
+            }
+
+            // Invoices that came from MetaSonic (external_id = original DocID) already have a document that BRZ books from
+            // (the original scan in the booking class with the stamped PDF attached by the PDF sync).
+            // A second booking document would risk a double booking, so these are skipped unless explicitly allowed.
+            var originalDocId = Str(invoice, "external_id");
+            if (!string.IsNullOrEmpty(originalDocId) && !string.Equals(Cfg("BRZ_BOOKING_ALLOW_WITH_EXTERNAL_ID", "false"), "true", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("    Invoice already has a MetaSonic document (external_id=" + originalDocId + ") — skipping to avoid a double booking.");
+                return null;
+            }
+
             var accounts = List(invoice, "invoice_accounts");
             if (accounts.Count == 0)
             {
@@ -243,6 +274,7 @@ namespace MetasonicDocumentUploadPoC
             Console.WriteLine("    Created booking document " + doc.ID + " ('" + fileName + "').");
 
             WriteAccountingTable(client, ref loginData, doc.ID, invoice, accounts);
+            WriteBack(comstruct, invoiceId, doc.ID);
             return doc.ID;
         }
 
@@ -272,8 +304,25 @@ namespace MetasonicDocumentUploadPoC
                                ?? Str(inv, "project_number");
             var projectTitle = Str(rowProject, "title") ?? Str(project, "title");
 
+            // BRZ booking document conventions:
+            //   Konto = creditor (collective) account, Kontobezeichnung = creditor short name,
+            //   Gegenkonto = expense/GL account, Soll/Haben refers to Konto -> Haben on invoices,
+            //   Adressnummer = creditor number, Betrag = gross with '.' decimals, Steuersatz with ',' decimals.
+            //   Belegnummer, Buchungskreisnummer, DruckjobID, Belegstatus and OP-Status are assigned by BRZ/FIBU.
+            //   Customer-specific values (accounts, Belegkreis, ...) come from config.env only.
+            var creditorShort = Truncate(Str(supplier, "short_name") ?? supplierName, CfgInt("BRZ_BOOKING_KONTOBEZ_MAX_LENGTH", 20));
+            var gross = Num(inv, "total_amount");
+            var discountRate = Num(inv, "discount_rate") ?? Num(term, "discount_rate1");
+
             Put(v, "Betriebsnummer", betrieb);
             Put(v, "Verbuchungsbetrieb", betrieb);
+            Put(v, "KstVerbBetrieb", betrieb);
+            Put(v, "Anwendungskuerzel", Cfg("BRZ_BOOKING_ANWENDUNGSKUERZEL", "FI"));
+            Put(v, "Adressart", Cfg("BRZ_BOOKING_ADRESSART", "AD"));
+            Put(v, "Belegkreisnummer", Cfg("BRZ_BOOKING_BELEGKREIS", ""));
+            Put(v, "Belegkreisbezeichnung", Cfg("BRZ_BOOKING_BELEGKREIS_BEZEICHNUNG", ""));
+            Put(v, "Sammelkontotyp", Cfg("BRZ_BOOKING_SAMMELKONTOTYP", ""));
+            // Assigned by BRZ in all observed documents; only written if explicitly configured.
             Put(v, "Buchungskreisnummer", Cfg("BRZ_BOOKING_BUCHUNGSKREIS", ""));
             Put(v, "Buchungsart", Cfg("BRZ_BOOKING_BUCHUNGSART", ""));
             Put(v, "Belegstatus", Cfg("BRZ_BOOKING_BELEGSTATUS", ""));
@@ -284,32 +333,42 @@ namespace MetasonicDocumentUploadPoC
             Put(v, "Datum", FormatDate(Str(inv, "invoice_date")));
             if (invoiceDate.HasValue)
             {
-                Put(v, "Geschaeftsjahr", invoiceDate.Value.Year.ToString(CultureInfo.InvariantCulture));
-                Put(v, "Periode", invoiceDate.Value.Month.ToString(CultureInfo.InvariantCulture));
+                Put(v, "Geschaeftsjahr", invoiceDate.Value.Year.ToString(CultureInfo.InvariantCulture) + Cfg("BRZ_BOOKING_GESCHAEFTSJAHR_SUFFIX", "-01"));
+                Put(v, "Periode", string.Format(CultureInfo.InvariantCulture, Cfg("BRZ_BOOKING_PERIOD_FORMAT", "{0:00}-{0:00}"), invoiceDate.Value.Month));
             }
             Put(v, "Adressnummer", creditorNo);
             Put(v, "Adressenbezeichnung", supplierName);
-            Put(v, "Kontonummer", Str(rowAccount, "number"));
-            Put(v, "Kontobezeichnung", Str(rowAccount, "title"));
-            Put(v, "Gegenkontonummer", creditorNo);
-            Put(v, "Gegenkontobezeichnung", supplierName);
-            Put(v, "SollHaben", SollHaben(Str(first, "account_type"), isCredit));
-            Put(v, "Betrag", FormatAmount(Num(inv, "total_amount")));
-            Put(v, "NettoRechnungssumme", FormatAmount(Num(inv, "net_amount")));
+            Put(v, "Kontonummer", Str(supplier, "account_number") ?? Cfg("BRZ_BOOKING_KREDITOR_KONTO", ""));
+            Put(v, "Kontobezeichnung", creditorShort);
+            Put(v, "Gegenkontonummer", Str(rowAccount, "number"));
+            Put(v, "Gegenkontobezeichnung", Str(rowAccount, "title"));
+            Put(v, "SollHaben", CreditorSide(isCredit));
+            Put(v, "Betrag", FormatPlain(gross));
+            Put(v, "NettoRechnungssumme", FormatPlain(Num(inv, "net_amount")));
             Put(v, "Steuersatz", FormatAmount(Num(rowTax, "rate")));
             Put(v, "Steuerkennzeichen", Str(rowTax, "number"));
             Put(v, "Kostenstellennummer", costCenterNo);
             Put(v, "Kostenstellenbezeichnung", projectTitle);
+            Put(v, "Kostenstellenkurzname", projectTitle);
             Put(v, "Projektnummer", Str(rowProject, "project_number") ?? Str(inv, "project_number"));
             Put(v, "Projektbezeichnung", projectTitle);
-            Put(v, "Buchungstext", BookingText(first, supplierName, Str(inv, "invoice_number")));
+            Put(v, "Projektkurzname", projectTitle);
+            Put(v, "Buchungstext", BookingText(first, creditorShort, Str(inv, "invoice_number")));
             Put(v, "Waehrung", Str(inv, "currency") ?? "EUR");
-            Put(v, "Zahlungsbedingungen", Str(term, "number"));
+            Put(v, "Zahlungsbedingungen", PaymentTermText(term));
             Put(v, "NettoFaelligAm", FormatDate(Str(inv, "due_date")));
-            Put(v, "SkontoProzente1", FormatAmount(Num(inv, "discount_rate") ?? Num(term, "discount_rate1")));
+            Put(v, "SkontoProzente1", FormatPlain(discountRate));
             Put(v, "FaelligAm1", FormatDate(Str(inv, "discount_date")));
-            Put(v, "SkontierfaehigerBetrag", FormatAmount(Num(inv, "discountable_amount")));
+            Put(v, "SkontierfaehigerBetrag", FormatPlain(Num(inv, "discountable_amount") ?? gross));
+            if (discountRate.HasValue && discountRate.Value > 0)
+            {
+                var basis = Num(inv, "discountable_amount") ?? gross;
+                if (basis.HasValue) Put(v, "SkontoBetrag1", FormatPlain(Math.Round(basis.Value * discountRate.Value / 100.0, 2, MidpointRounding.AwayFromZero)));
+            }
+            Put(v, "Merkmal", Cfg("BRZ_BOOKING_MERKMAL", "Ohne Merkmale"));
+            Put(v, "Zahlsperre", Cfg("BRZ_BOOKING_ZAHLSPERRE", "Keine Zahlsperre"));
             Put(v, "IBAN", Str(inv, "supplier_iban"));
+            Put(v, "BIC", Str(inv, "supplier_bic"));
 
             // Fixed values for this customer: BRZ_BOOKING_STATIC_FIELDS=Belegstatus=Erfasst;Buchungsart=ER
             foreach (var pair in Cfg("BRZ_BOOKING_STATIC_FIELDS", "").Split(';'))
@@ -475,13 +534,80 @@ namespace MetasonicDocumentUploadPoC
             return debit ? soll : haben;
         }
 
+        /// <summary>
+        /// Marks the invoice in Comstruct so neither brz-booking nor the PDF sync (worker/outbound) picks it up again:
+        /// external_status = BRZ_BOOKING_WRITEBACK_STATUS (default: COMSTRUCT_DMS_PROCESSED_STATUS = SYNCED), then the
+        /// new MetaSonic DocID in BRZ_BOOKING_WRITEBACK_ID_FIELD (best effort; empty value disables it).
+        /// The local state file stays the primary guard; a failed write-back is logged, never retried as a new booking.
+        /// </summary>
+        private static void WriteBack(ComstructApiClient comstruct, string invoiceId, string docId)
+        {
+            var status = Cfg("BRZ_BOOKING_WRITEBACK_STATUS", DmsEnvironment.ProcessedExternalStatus());
+            try
+            {
+                comstruct.PatchInvoiceDms(invoiceId, Json.Serialize(new Dictionary<string, object> { { "external_status", status } }));
+                Console.WriteLine("    Comstruct invoice " + invoiceId + ": external_status=" + status + ".");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("    WARNING: booked as MetaSonic doc " + docId + " but status write-back failed: " + ex.Message);
+                return;
+            }
+
+            var idField = Cfg("BRZ_BOOKING_WRITEBACK_ID_FIELD", "dms_document_id");
+            if (string.Equals(idField, "none", StringComparison.OrdinalIgnoreCase)) return;
+            try
+            {
+                var body = new Dictionary<string, object> { { "external_status", status }, { idField, docId } };
+                comstruct.PatchInvoiceDms(invoiceId, Json.Serialize(body));
+                Console.WriteLine("    Comstruct invoice " + invoiceId + ": " + idField + "=" + docId + ".");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("    WARNING: DocID write-back (" + idField + ") rejected: " + ex.Message + " — status is set, DocID only in the state file.");
+            }
+        }
+
+        private static bool AlreadyWrittenBack(Dictionary<string, object> invoice)
+        {
+            var ext = Str(invoice, "external_status") ?? "";
+            return string.Equals(ext, Cfg("BRZ_BOOKING_WRITEBACK_STATUS", DmsEnvironment.ProcessedExternalStatus()), StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(ext, DmsEnvironment.ProcessedExternalStatus(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Soll/Haben of the header refers to Kontonummer (creditor): Haben on invoices, Soll on credit notes.</summary>
+        private static string CreditorSide(bool isCredit)
+        {
+            return isCredit ? Cfg("BRZ_BOOKING_SOLL_VALUE", "S") : Cfg("BRZ_BOOKING_HABEN_VALUE", "H");
+        }
+
+        /// <summary>BRZ shows payment terms as "&lt;number&gt;,&lt;text&gt;".</summary>
+        private static string PaymentTermText(Dictionary<string, object> term)
+        {
+            var no = Str(term, "number");
+            var title = Str(term, "title");
+            if (string.IsNullOrEmpty(no)) return title;
+            return string.IsNullOrEmpty(title) ? no : no + "," + title;
+        }
+
+        private static string Truncate(string s, int max)
+        {
+            if (string.IsNullOrEmpty(s) || max <= 0) return s;
+            return s.Length > max ? s.Substring(0, max) : s;
+        }
+
+        private static int CfgInt(string key, int defaultVal)
+        {
+            int n;
+            return int.TryParse(Cfg(key, ""), out n) && n > 0 ? n : defaultVal;
+        }
+
         private static string BookingText(Dictionary<string, object> row, string supplierName, string invoiceNo)
         {
-            var text = Str(row, "comment");
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                text = ((supplierName ?? "") + " RE " + (invoiceNo ?? "")).Trim();
-            }
+            var detail = Str(row, "comment");
+            if (string.IsNullOrWhiteSpace(detail)) detail = string.IsNullOrEmpty(invoiceNo) ? null : "RE " + invoiceNo;
+            var text = string.IsNullOrEmpty(supplierName) ? (detail ?? "")
+                : string.IsNullOrEmpty(detail) ? supplierName : supplierName + ", " + detail;
             int max;
             if (!int.TryParse(Cfg("BRZ_BOOKING_TEXT_MAX_LENGTH", "60"), out max) || max <= 0) max = 60;
             return text.Length > max ? text.Substring(0, max) : text;
@@ -576,9 +702,18 @@ namespace MetasonicDocumentUploadPoC
             return null;
         }
 
+        /// <summary>Comma decimals ("19,00") — used for Steuersatz as stored in BRZ.</summary>
         private static string FormatAmount(double? value)
         {
             return value.HasValue ? value.Value.ToString("0.00", De) : null;
+        }
+
+        /// <summary>Amount fields in the booking class use '.' decimals without grouping ("1190.60").</summary>
+        private static string FormatPlain(double? value)
+        {
+            if (!value.HasValue) return null;
+            var sep = Cfg("BRZ_BOOKING_DECIMAL_SEPARATOR", ".");
+            return value.Value.ToString("0.00", CultureInfo.InvariantCulture).Replace(".", sep);
         }
 
         private static string SafeFile(string s)

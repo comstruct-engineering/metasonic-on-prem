@@ -82,15 +82,35 @@ namespace MetasonicDocumentUploadPoC
                 "\"invoice_dimension_assignments\":[{\"text_value\":\"KST-9\",\"dimension\":{\"label\":\"Kostenstelle\"}}]}]}")
                 as Dictionary<string, object>;
 
-            var v = BrzBookingWorker.BuildBookingValues(invoice);
-            Assert(v["Kontonummer"] == "5400", "Kontonummer from invoice_accounts[0].account.number");
+            // Customer-specific values come from config.env; use neutral test values here.
+            Environment.SetEnvironmentVariable("BRZ_BOOKING_KREDITOR_KONTO", "1600000", EnvironmentVariableTarget.Process);
+            Environment.SetEnvironmentVariable("BRZ_BOOKING_BELEGKREIS", "99", EnvironmentVariableTarget.Process);
+            Dictionary<string, string> v;
+            try { v = BrzBookingWorker.BuildBookingValues(invoice); }
+            finally
+            {
+                Environment.SetEnvironmentVariable("BRZ_BOOKING_KREDITOR_KONTO", null, EnvironmentVariableTarget.Process);
+                Environment.SetEnvironmentVariable("BRZ_BOOKING_BELEGKREIS", null, EnvironmentVariableTarget.Process);
+            }
+            Assert(v["Kontonummer"] == "1600000", "Kontonummer = creditor collective account from config, got " + v["Kontonummer"]);
+            Assert(v["Kontobezeichnung"] == "Baustoff GmbH", "Kontobezeichnung = creditor short name");
+            Assert(v["Gegenkontonummer"] == "5400", "Gegenkonto = GL account from invoice_accounts[0]");
+            Assert(v["Adressnummer"] == "70001", "Adressnummer = creditor number");
             Assert(v["Kostenstellennummer"] == "KST-9", "Kostenstelle from dimension assignment");
-            Assert(v["Gegenkontonummer"] == "70001", "Gegenkonto = creditor number");
-            Assert(v["Betrag"] == "1190,60", "Betrag in German format, got " + v["Betrag"]);
+            Assert(v["Betrag"] == "1190.60", "Betrag gross with '.' decimals, got " + v["Betrag"]);
+            Assert(v["NettoRechnungssumme"] == "1000.50", "Netto with '.' decimals, got " + v["NettoRechnungssumme"]);
+            Assert(v["Steuersatz"] == "19,00", "Steuersatz with ',' decimals, got " + v["Steuersatz"]);
             Assert(v["Rechnungsdatum"] == "30.11.2026", "Rechnungsdatum dd.MM.yyyy, got " + v["Rechnungsdatum"]);
             Assert(v["Steuerkennzeichen"] == "V19", "Steuerkennzeichen from tax_code");
-            Assert(v["SollHaben"] == "S", "DEBIT row on invoice = Soll");
-            Assert(v["Geschaeftsjahr"] == "2026" && v["Periode"] == "11", "Geschaeftsjahr/Periode from invoice date");
+            Assert(v["SollHaben"] == "H", "Invoice: creditor account on Haben, got " + v["SollHaben"]);
+            Assert(v["Geschaeftsjahr"] == "2026-01" && v["Periode"] == "11-11", "Geschaeftsjahr/Periode, got " + v["Geschaeftsjahr"] + " / " + v["Periode"]);
+            Assert(v["Buchungstext"] == "Baustoff GmbH, RE RE-7", "Buchungstext '<Kontobez>, <text>', got " + v["Buchungstext"]);
+            Assert(v["Belegkreisnummer"] == "99" && v["Anwendungskuerzel"] == "FI", "Belegkreis from config, Anwendungskuerzel default");
+            Assert(!v.ContainsKey("Buchungskreisnummer") && !v.ContainsKey("Belegstatus"), "BRZ-assigned fields are not written by default");
+
+            invoice["document_type"] = "CREDIT_NOTE";
+            Assert(BrzBookingWorker.BuildBookingValues(invoice)["SollHaben"] == "S", "Credit note: creditor account on Soll");
+            invoice["document_type"] = "INVOICE";
 
             var docClass = new ResponseDocClass
             {
@@ -187,7 +207,7 @@ namespace MetasonicDocumentUploadPoC
 
             mockScanview.SeedDocument(
                 docId: "DOC-500",
-                docClassId: "89008006",
+                docClassId: "89000999",
                 fields: new Dictionary<string, string> { { "89000115", "RE-500" } },
                 initialFileName: "Eingangsrechnung_500.pdf",
                 initialBytes: origBytes,
@@ -197,7 +217,7 @@ namespace MetasonicDocumentUploadPoC
             {
                 var binding = new BasicHttpBinding { MaxReceivedMessageSize = int.MaxValue, MaxBufferSize = int.MaxValue };
                 var client = new ScanviewWebserviceClient(binding, new EndpointAddress(wcfUrl));
-                var login = new LoginData { Username = "SVPADM", Password = "secret", LoginDatabaseName = "BRZARCHIVMP" };
+                var login = new LoginData { Username = "TESTUSER", Password = "secret", LoginDatabaseName = "TESTDB" };
                 client.Login(ref login);
 
                 // 1. Place stamped PDF first
@@ -243,7 +263,7 @@ namespace MetasonicDocumentUploadPoC
                 mockScanview.AllowDeleteItem = false;
                 mockScanview.SeedDocument(
                     docId: "DOC-501",
-                    docClassId: "89008006",
+                    docClassId: "89000999",
                     fields: new Dictionary<string, string> { { "89000115", "RE-501" } },
                     initialFileName: "Eingangsrechnung_501.pdf",
                     initialBytes: origBytes,
@@ -273,7 +293,7 @@ namespace MetasonicDocumentUploadPoC
             var origInvoiceBytes = Encoding.ASCII.GetBytes("%PDF-1.4 Original Supplier Invoice 1001");
             mockScanview.SeedDocument(
                 docId: "1001",
-                docClassId: "89008006",
+                docClassId: "89000999",
                 fields: new Dictionary<string, string>
                 {
                     { "89000206", "70001" },
@@ -299,10 +319,10 @@ namespace MetasonicDocumentUploadPoC
                     Environment.SetEnvironmentVariable("COMSTRUCT_NEST_URL", comstructUrl, EnvironmentVariableTarget.Process);
                     Environment.SetEnvironmentVariable("COMSTRUCT_API_KEY", "test-api-key", EnvironmentVariableTarget.Process);
                     Environment.SetEnvironmentVariable("METASONIC_ENDPOINT", wcfUrl, EnvironmentVariableTarget.Process);
-                    Environment.SetEnvironmentVariable("METASONIC_USER", "SVPADM", EnvironmentVariableTarget.Process);
+                    Environment.SetEnvironmentVariable("METASONIC_USER", "TESTUSER", EnvironmentVariableTarget.Process);
                     Environment.SetEnvironmentVariable("METASONIC_PASSWORD", "test-pass", EnvironmentVariableTarget.Process);
-                    Environment.SetEnvironmentVariable("METASONIC_DB", "BRZARCHIVMP", EnvironmentVariableTarget.Process);
-                    Environment.SetEnvironmentVariable("METASONIC_DOC_CLASS_ID", "89008006", EnvironmentVariableTarget.Process);
+                    Environment.SetEnvironmentVariable("METASONIC_DB", "TESTDB", EnvironmentVariableTarget.Process);
+                    Environment.SetEnvironmentVariable("METASONIC_DOC_CLASS_ID", "89000999", EnvironmentVariableTarget.Process);
                     Environment.SetEnvironmentVariable("METASONIC_COMSTRUCT_SYNCED_QUALIFIER_ID", "2", EnvironmentVariableTarget.Process);
                     Environment.SetEnvironmentVariable("METASONIC_STAMPED_PDF_FIRST", "true", EnvironmentVariableTarget.Process);
                     Environment.SetEnvironmentVariable("DMS_WORKER_STATE_FILE", stateFile, EnvironmentVariableTarget.Process);
