@@ -49,6 +49,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="BrzBookingWorker.cs" />
     <Compile Include="ComstructApiClient.cs" />
     <Compile Include="DmsEnvironment.cs" />
     <Compile Include="DmsUploadWorker.cs" />

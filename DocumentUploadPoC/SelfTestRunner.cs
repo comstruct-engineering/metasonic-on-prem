@@ -35,6 +35,7 @@ namespace MetasonicDocumentUploadPoC
             RunTest("2. Multi-Frame TIFF -> PDF Conversion & File Type Detection", TestTiffToPdfAndFileTypes, ref passed, ref failed);
             RunTest("3. Item Reordering (Stamped PDF as 1st Document + Fallback)", TestItemReordering, ref passed, ref failed);
             RunTest("4. End-to-End Bidirectional Sync (Dry-Run + Live Phase 1 & Phase 2)", TestBidirectionalSyncEndToEnd, ref passed, ref failed);
+            RunTest("5. BRZ Booking Field Mapping (Header + Account Data)", TestBrzBookingMapping, ref passed, ref failed);
 
             Console.WriteLine("\n===========================================================");
             Console.WriteLine("Self-Test Summary: " + passed + " passed, " + failed + " failed.");
@@ -66,6 +67,47 @@ namespace MetasonicDocumentUploadPoC
             {
                 throw new InvalidOperationException("Assertion failed: " + message);
             }
+        }
+
+        private static void TestBrzBookingMapping()
+        {
+            var json = new JavaScriptSerializer();
+            var invoice = json.DeserializeObject(
+                "{\"id\":42,\"external_id\":\"MS-1\",\"status\":\"CHECKED\",\"document_type\":\"INVOICE\"," +
+                "\"invoice_number\":\"RE-7\",\"invoice_date\":\"2026-11-30T00:00:00Z\",\"due_date\":\"2026-12-30\"," +
+                "\"currency\":\"EUR\",\"net_amount\":1000.5,\"total_amount\":1190.6,\"supplier_name\":\"Baustoff GmbH\"," +
+                "\"supplier\":{\"external_id\":\"70001\"},\"legal_entity\":{\"number\":\"10\"},\"project_number\":\"4711\"," +
+                "\"invoice_accounts\":[{\"account\":{\"number\":\"5400\",\"title\":\"Material\"},\"tax_code\":{\"number\":\"V19\",\"rate\":19}," +
+                "\"account_type\":\"DEBIT\",\"net_amount\":1000.5,\"gross_amount\":1190.6," +
+                "\"invoice_dimension_assignments\":[{\"text_value\":\"KST-9\",\"dimension\":{\"label\":\"Kostenstelle\"}}]}]}")
+                as Dictionary<string, object>;
+
+            var v = BrzBookingWorker.BuildBookingValues(invoice);
+            Assert(v["Kontonummer"] == "5400", "Kontonummer from invoice_accounts[0].account.number");
+            Assert(v["Kostenstellennummer"] == "KST-9", "Kostenstelle from dimension assignment");
+            Assert(v["Gegenkontonummer"] == "70001", "Gegenkonto = creditor number");
+            Assert(v["Betrag"] == "1190,60", "Betrag in German format, got " + v["Betrag"]);
+            Assert(v["Rechnungsdatum"] == "30.11.2026", "Rechnungsdatum dd.MM.yyyy, got " + v["Rechnungsdatum"]);
+            Assert(v["Steuerkennzeichen"] == "V19", "Steuerkennzeichen from tax_code");
+            Assert(v["SollHaben"] == "S", "DEBIT row on invoice = Soll");
+            Assert(v["Geschaeftsjahr"] == "2026" && v["Periode"] == "11", "Geschaeftsjahr/Periode from invoice date");
+
+            var docClass = new ResponseDocClass
+            {
+                ID = "890",
+                Name = "Buchungen sonstige",
+                FieldList = new[]
+                {
+                    new ResponseField { ID = "89000206", Name = "Kontonummer" },
+                    new ResponseField { ID = "89000104", Name = "Kostenstellennummer" },
+                    new ResponseField { ID = "89000300", Name = "Soll/Haben" },
+                    new ResponseField { ID = "89000301", Name = "Geschäftsjahr" }
+                }
+            };
+            var ids = BrzBookingWorker.ResolveFieldIds(docClass);
+            Assert(ids["Kontonummer"] == "89000206" && ids["SollHaben"] == "89000300" && ids["Geschaeftsjahr"] == "89000301", "Field labels resolve to qualifier IDs");
+            var fields = BrzBookingWorker.ToRequestFields(v, ids, null, null);
+            Assert(fields.Count == 4, "Only mapped fields are written, got " + fields.Count);
         }
 
         private static void TestEnvironmentAndFlags()

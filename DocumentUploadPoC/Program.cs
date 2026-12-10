@@ -75,6 +75,12 @@ namespace MetasonicDocumentUploadPoC
                 return DmsUploadWorker.RunResync(targetId);
             }
 
+            if (mode == "brz-booking" || mode == "booking" || mode == "brz-buchung")
+            {
+                var invoiceId = positional.Count > 1 ? positional[1] : null;
+                return BrzBookingWorker.Run(invoiceId);
+            }
+
             if (mode == "dms-find-invoices" || mode == "find-invoices" || mode == "dms-collections")
             {
                 return MetasonicInspectHelper.FindInvoiceCollections();
@@ -127,6 +133,8 @@ SYNC COMMANDS:
   worker                       Run bidirectional sync (Phase 1: MetaSonic -> Comstruct, Phase 2: Comstruct -> MetaSonic)
   inbound                      Run Phase 1 only (import new/updated invoices from MetaSonic into Comstruct)
   outbound                     Run Phase 2 only (append stamped PDFs for checked Comstruct invoices to MetaSonic)
+  brz-booking [invoiceId]      Initial BRZ booking: create a MetaSonic 'Buchungen sonstige' document with header +
+                               account data (Kontierung) + stamped PDF for checked invoices (writes to MetaSonic only)
   resync [docId]               Reset state and re-sync a specific MetaSonic DocID (or all checked invoices) with 1st-item ordering
 
 INSPECTION & DISCOVERY COMMANDS:

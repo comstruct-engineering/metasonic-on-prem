@@ -1,0 +1,657 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Web.Script.Serialization;
+using DmsFormular1.ScanviewWebservice;
+
+namespace MetasonicDocumentUploadPoC
+{
+    /// <summary>
+    /// Initial BRZ booking (Erstbuchung) via MetaSonic — runs in addition to the bidirectional PDF-only sync.
+    ///
+    /// For every Comstruct invoice in status CHECKED (or one given invoice ID) this creates a NEW document in the
+    /// MetaSonic booking document class (default: "Buchungen sonstige"), fills its index fields with the invoice
+    /// header and account assignment (invoice_accounts: Sachkonto, Kostenstelle, Steuer, Beträge) and attaches the
+    /// stamped Comstruct PDF. BRZ picks the booking up from MetaSonic; this worker never writes to BRZ directly.
+    ///
+    /// Safety:
+    ///   - Dry-run by default (DMS_WORKER_DRY_RUN=true): prints the exact index fields that would be written.
+    ///   - Each invoice is booked at most once (tracked in BRZ_BOOKING_STATE_FILE, optionally also checked in
+    ///     MetaSonic via BRZ_BOOKING_CORRELATION_QUALIFIER_ID).
+    ///   - Batch mode refuses to start without BRZ_BOOKING_UPDATED_AFTER (or an existing state file), so a first
+    ///     run never books the whole backlog of already-checked invoices.
+    ///   - Does not change external_status in Comstruct, so the PDF sync (worker/outbound) is unaffected.
+    /// </summary>
+    internal static class BrzBookingWorker
+    {
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+        private static readonly CultureInfo De = CultureInfo.GetCultureInfo("de-DE");
+
+        /// <summary>Logical booking values, keyed by the MetaSonic field labels they are written to.</summary>
+        internal static readonly string[][] FieldLabels =
+        {
+            // key                     MetaSonic label candidates (first match wins, compared normalized)
+            new[] { "Betriebsnummer",          "Betriebsnummer" },
+            new[] { "Verbuchungsbetrieb",      "Verbuchungsbetrieb" },
+            new[] { "Buchungskreisnummer",     "Buchungskreisnummer" },
+            new[] { "Buchungsart",             "Buchungsart" },
+            new[] { "Belegstatus",             "Belegstatus" },
+            new[] { "Rechnungsnummer",         "Rechnungsnummer" },
+            new[] { "UrsprBelegnummer",        "Urspr. Belegnummer", "Ursprüngliche Belegnummer" },
+            new[] { "Rechnungsdatum",          "Rechnungsdatum" },
+            new[] { "Eingangsdatum",           "Eingangsdatum" },
+            new[] { "Datum",                   "Datum" },
+            new[] { "Geschaeftsjahr",          "Geschäftsjahr" },
+            new[] { "Periode",                 "Monat/Periode", "Periode" },
+            new[] { "Adressnummer",            "Adressnummer" },
+            new[] { "Adressenbezeichnung",     "Adressenbezeichnung" },
+            new[] { "Kontonummer",             "Kontonummer" },
+            new[] { "Kontobezeichnung",        "Kontobezeichnung" },
+            new[] { "Gegenkontonummer",        "Gegenkontonummer" },
+            new[] { "Gegenkontobezeichnung",   "Gegenkontobezeichnung" },
+            new[] { "SollHaben",               "Soll/Haben" },
+            new[] { "Betrag",                  "Betrag" },
+            new[] { "NettoRechnungssumme",     "Netto Rechnungssumme" },
+            new[] { "Steuersatz",              "Steuersatz" },
+            new[] { "Steuerkennzeichen",       "Steuerkennzeichen" },
+            new[] { "Kostenstellennummer",     "Kostenstellennummer" },
+            new[] { "Kostenstellenbezeichnung","Kostenstellenbezeichnung" },
+            new[] { "Projektnummer",           "Projektnummer" },
+            new[] { "Projektbezeichnung",      "Projektbezeichnung" },
+            new[] { "Buchungstext",            "Buchungstext" },
+            new[] { "Waehrung",                "Währung" },
+            new[] { "Zahlungsbedingungen",     "Zahlungsbedingungen" },
+            new[] { "NettoFaelligAm",          "Netto fällig am" },
+            new[] { "SkontoProzente1",         "SkontoProzente1" },
+            new[] { "FaelligAm1",              "fällig am (1)" },
+            new[] { "SkontierfaehigerBetrag",  "SkontierfähigerBetrag", "Skontierfähiger Betrag" },
+            new[] { "IBAN",                    "IBAN" }
+        };
+
+        public static int Run(string invoiceIdArg)
+        {
+            var dry = DmsEnvironment.DmsWorkerDryRun();
+            var statePath = Cfg("BRZ_BOOKING_STATE_FILE", ".brz-booking-state.json");
+            var booked = LoadState(statePath);
+            var singleId = string.IsNullOrWhiteSpace(invoiceIdArg) ? null : invoiceIdArg.Trim();
+            var updatedAfter = Cfg("BRZ_BOOKING_UPDATED_AFTER", "");
+
+            Console.WriteLine("=== Initial BRZ Booking via MetaSonic (" + (singleId != null ? "Invoice=" + singleId : "all CHECKED invoices") + ", DryRun=" + dry + ") ===\n");
+
+            if (singleId == null && string.IsNullOrEmpty(updatedAfter) && !File.Exists(statePath))
+            {
+                Console.WriteLine("Refusing batch run: set BRZ_BOOKING_UPDATED_AFTER (e.g. 2026-12-10T00:00:00Z) in config.env,");
+                Console.WriteLine("or pass a single Comstruct invoice ID: run.bat brz-booking <invoiceId>.");
+                Console.WriteLine("This prevents booking all previously checked invoices on the first run.");
+                return 1;
+            }
+
+            using (var comstruct = new ComstructApiClient())
+            {
+                var client = MetasonicConnection.CreateClient();
+                var loginData = MetasonicConnection.CreateLogin();
+                Console.WriteLine("[Connect] Logging into MetaSonic (" + DmsEnvironment.MetasonicEndpoint() + ")...");
+                client.Login(ref loginData);
+
+                var docClass = ResolveBookingDocClass(client, ref loginData);
+                if (docClass == null)
+                {
+                    Console.WriteLine("ERROR: Booking document class not found. Set METASONIC_BOOKING_DOC_CLASS_ID or METASONIC_BOOKING_DOC_CLASS_NAME.");
+                    return 1;
+                }
+
+                var fieldIds = ResolveFieldIds(docClass);
+                Console.WriteLine("[Connect] Booking DocClass: " + docClass.ID + " '" + docClass.Name + "' (" + fieldIds.Count + " mapped field(s)).\n");
+
+                var invoiceIds = new List<string>();
+                if (singleId != null)
+                {
+                    invoiceIds.Add(singleId);
+                }
+                else
+                {
+                    var cutoff = ParseUtc(updatedAfter);
+                    foreach (var row in comstruct.ListInvoices(DmsEnvironment.QueueStatus(), DmsEnvironment.ListLimit()))
+                    {
+                        var id = Str(row, "id");
+                        if (string.IsNullOrEmpty(id) || booked.ContainsKey(id)) continue;
+                        var ts = ParseUtc(Str(row, "updated_at") ?? Str(row, "created_at"));
+                        if (cutoff.HasValue && ts.HasValue && ts.Value < cutoff.Value) continue;
+                        invoiceIds.Add(id);
+                    }
+                }
+
+                Console.WriteLine("Invoices to book: " + invoiceIds.Count);
+                int created = 0, skipped = 0, failed = 0;
+
+                foreach (var invoiceId in invoiceIds)
+                {
+                    try
+                    {
+                        if (booked.ContainsKey(invoiceId))
+                        {
+                            Console.WriteLine("  Invoice " + invoiceId + ": already booked as MetaSonic doc " + booked[invoiceId] + ", skipping.");
+                            skipped++;
+                            continue;
+                        }
+
+                        var invoice = comstruct.GetInvoiceById(invoiceId);
+                        var r = BookOne(comstruct, client, ref loginData, docClass.ID, fieldIds, invoice, dry);
+                        if (r == null)
+                        {
+                            skipped++;
+                            continue;
+                        }
+
+                        created++;
+                        if (!dry)
+                        {
+                            booked[invoiceId] = r;
+                            SaveState(statePath, booked);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        failed++;
+                        Console.WriteLine("  ERROR booking invoice " + invoiceId + ": " + ex.Message);
+                    }
+                }
+
+                Console.WriteLine("\nSummary: " + (dry ? "would create" : "created") + "=" + created + ", skipped=" + skipped + ", failed=" + failed);
+                return failed == 0 ? 0 : 1;
+            }
+        }
+
+        private static string BookOne(
+            ComstructApiClient comstruct,
+            ScanviewWebserviceClient client,
+            ref LoginData loginData,
+            string docClassId,
+            Dictionary<string, string> fieldIds,
+            Dictionary<string, object> invoice,
+            bool dry)
+        {
+            var invoiceId = Str(invoice, "id");
+            var invoiceNo = Str(invoice, "invoice_number");
+            Console.WriteLine("  [Invoice " + invoiceId + " / RE " + invoiceNo + "]");
+
+            var status = Str(invoice, "status");
+            if (!string.Equals(status, DmsEnvironment.QueueStatus(), StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("    Status is '" + status + "', not " + DmsEnvironment.QueueStatus() + " — skipping.");
+                return null;
+            }
+
+            var accounts = List(invoice, "invoice_accounts");
+            if (accounts.Count == 0)
+            {
+                Console.WriteLine("    No account assignment (invoice_accounts) in Comstruct — skipping. Assign accounts in Comstruct first.");
+                return null;
+            }
+
+            // Optional duplicate check directly in MetaSonic.
+            var corrQual = Cfg("BRZ_BOOKING_CORRELATION_QUALIFIER_ID", "");
+            if (!string.IsNullOrEmpty(corrQual))
+            {
+                var existing = MetasonicSearchHelper.FindExistingByCorrelationValue(
+                    client, ref loginData, CorrelationValue(invoice), corrQual, docClassId, DmsEnvironment.MetasonicSearchUserFolderId());
+                if (existing != null && !string.IsNullOrEmpty(existing.ID))
+                {
+                    Console.WriteLine("    Booking already exists in MetaSonic (doc " + existing.ID + ") — skipping.");
+                    return existing.ID;
+                }
+            }
+
+            var values = BuildBookingValues(invoice);
+            var fields = ToRequestFields(values, fieldIds, corrQual, CorrelationValue(invoice));
+
+            Console.WriteLine("    Index fields (" + fields.Count + "):");
+            foreach (var kv in values)
+            {
+                string qid;
+                var mapped = fieldIds.TryGetValue(kv.Key, out qid);
+                Console.WriteLine("      " + (mapped ? qid.PadRight(10) : "(no field)") + " " + kv.Key.PadRight(26) + " = " + kv.Value);
+            }
+            if (accounts.Count > 1)
+            {
+                Console.WriteLine("    " + accounts.Count + " account rows: header carries row 1, all rows go to the MetaSonic accounting table (Kontierung).");
+            }
+
+            if (dry)
+            {
+                Console.WriteLine("    [dry-run] Would create booking document in DocClass " + docClassId + " with stamped PDF.");
+                return "dry-run";
+            }
+
+            var download = comstruct.DownloadInvoicePdf(invoiceId);
+            if (download == null || download.Item1 == null || download.Item1.Length == 0)
+            {
+                throw new InvalidOperationException("No PDF available from Comstruct yet — will retry on next run.");
+            }
+
+            var pdf = MetasonicUploadHelper.EnsurePdfBytes(download.Item1);
+            var fileName = "Buchung_RE_" + SafeFile(string.IsNullOrEmpty(invoiceNo) ? invoiceId : invoiceNo) + ".pdf";
+            var doc = MetasonicUploadHelper.SaveNewDocument(client, ref loginData, fields.ToArray(), pdf, fileName, docClassId);
+            if (doc == null || string.IsNullOrEmpty(doc.ID))
+            {
+                throw new InvalidOperationException("MetaSonic SaveDocument returned no document ID.");
+            }
+            Console.WriteLine("    Created booking document " + doc.ID + " ('" + fileName + "').");
+
+            WriteAccountingTable(client, ref loginData, doc.ID, invoice, accounts);
+            return doc.ID;
+        }
+
+        /// <summary>Maps a Comstruct invoice (GET /v1/invoices/{id}) to booking values keyed by logical field key.</summary>
+        internal static Dictionary<string, string> BuildBookingValues(Dictionary<string, object> inv)
+        {
+            var v = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var accounts = List(inv, "invoice_accounts");
+            var first = accounts.Count > 0 ? accounts[0] : new Dictionary<string, object>();
+            var supplier = Obj(inv, "supplier");
+            var legal = Obj(inv, "legal_entity");
+            var project = Obj(inv, "project");
+            var term = Obj(inv, "payment_term");
+            var rowProject = Obj(first, "project");
+            var rowAccount = Obj(first, "account");
+            var rowTax = Obj(first, "tax_code");
+
+            var creditorNo = Str(supplier, "external_id");
+            var supplierName = Str(inv, "supplier_name") ?? Str(supplier, "title");
+            var betrieb = Str(legal, "number") ?? Cfg("BRZ_BOOKING_BETRIEBSNUMMER", "");
+            var invoiceDate = ParseUtc(Str(inv, "invoice_date"));
+            var isCredit = string.Equals(Str(inv, "document_type"), "CREDIT_NOTE", StringComparison.OrdinalIgnoreCase);
+
+            var costCenterNo = DimensionValue(first, "kostenstelle", "cost center", "cost centre")
+                               ?? DimensionValue(inv, "kostenstelle", "cost center", "cost centre")
+                               ?? Str(rowProject, "project_number")
+                               ?? Str(inv, "project_number");
+            var projectTitle = Str(rowProject, "title") ?? Str(project, "title");
+
+            Put(v, "Betriebsnummer", betrieb);
+            Put(v, "Verbuchungsbetrieb", betrieb);
+            Put(v, "Buchungskreisnummer", Cfg("BRZ_BOOKING_BUCHUNGSKREIS", ""));
+            Put(v, "Buchungsart", Cfg("BRZ_BOOKING_BUCHUNGSART", ""));
+            Put(v, "Belegstatus", Cfg("BRZ_BOOKING_BELEGSTATUS", ""));
+            Put(v, "Rechnungsnummer", Str(inv, "invoice_number"));
+            Put(v, "UrsprBelegnummer", Str(inv, "external_id"));
+            Put(v, "Rechnungsdatum", FormatDate(Str(inv, "invoice_date")));
+            Put(v, "Eingangsdatum", FormatDate(Str(inv, "receipt_date") ?? Str(inv, "created_at")));
+            Put(v, "Datum", FormatDate(Str(inv, "invoice_date")));
+            if (invoiceDate.HasValue)
+            {
+                Put(v, "Geschaeftsjahr", invoiceDate.Value.Year.ToString(CultureInfo.InvariantCulture));
+                Put(v, "Periode", invoiceDate.Value.Month.ToString(CultureInfo.InvariantCulture));
+            }
+            Put(v, "Adressnummer", creditorNo);
+            Put(v, "Adressenbezeichnung", supplierName);
+            Put(v, "Kontonummer", Str(rowAccount, "number"));
+            Put(v, "Kontobezeichnung", Str(rowAccount, "title"));
+            Put(v, "Gegenkontonummer", creditorNo);
+            Put(v, "Gegenkontobezeichnung", supplierName);
+            Put(v, "SollHaben", SollHaben(Str(first, "account_type"), isCredit));
+            Put(v, "Betrag", FormatAmount(Num(inv, "total_amount")));
+            Put(v, "NettoRechnungssumme", FormatAmount(Num(inv, "net_amount")));
+            Put(v, "Steuersatz", FormatAmount(Num(rowTax, "rate")));
+            Put(v, "Steuerkennzeichen", Str(rowTax, "number"));
+            Put(v, "Kostenstellennummer", costCenterNo);
+            Put(v, "Kostenstellenbezeichnung", projectTitle);
+            Put(v, "Projektnummer", Str(rowProject, "project_number") ?? Str(inv, "project_number"));
+            Put(v, "Projektbezeichnung", projectTitle);
+            Put(v, "Buchungstext", BookingText(first, supplierName, Str(inv, "invoice_number")));
+            Put(v, "Waehrung", Str(inv, "currency") ?? "EUR");
+            Put(v, "Zahlungsbedingungen", Str(term, "number"));
+            Put(v, "NettoFaelligAm", FormatDate(Str(inv, "due_date")));
+            Put(v, "SkontoProzente1", FormatAmount(Num(inv, "discount_rate") ?? Num(term, "discount_rate1")));
+            Put(v, "FaelligAm1", FormatDate(Str(inv, "discount_date")));
+            Put(v, "SkontierfaehigerBetrag", FormatAmount(Num(inv, "discountable_amount")));
+            Put(v, "IBAN", Str(inv, "supplier_iban"));
+
+            // Fixed values for this customer: BRZ_BOOKING_STATIC_FIELDS=Belegstatus=Erfasst;Buchungsart=ER
+            foreach (var pair in Cfg("BRZ_BOOKING_STATIC_FIELDS", "").Split(';'))
+            {
+                var idx = pair.IndexOf('=');
+                if (idx > 0) v[pair.Substring(0, idx).Trim()] = pair.Substring(idx + 1).Trim();
+            }
+
+            return v;
+        }
+
+        /// <summary>
+        /// Writes all invoice_accounts rows into the MetaSonic accounting table (Kontierung) of the new document,
+        /// if the booking document class has one. Columns are matched by name.
+        /// </summary>
+        private static void WriteAccountingTable(
+            ScanviewWebserviceClient client,
+            ref LoginData loginData,
+            string docId,
+            Dictionary<string, object> invoice,
+            List<Dictionary<string, object>> accounts)
+        {
+            ResponseAccountingTable table;
+            try
+            {
+                table = client.GetAccountingTable(ref loginData, docId, withFields: true);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("    Accounting table not available for this DocClass (" + ex.Message + "); header fields only.");
+                return;
+            }
+
+            if (table == null || table.Fields == null || table.Fields.Length == 0)
+            {
+                if (accounts.Count > 1)
+                {
+                    Console.WriteLine("    WARNING: DocClass has no accounting table — only account row 1 of " + accounts.Count + " was booked.");
+                }
+                return;
+            }
+
+            var isCredit = string.Equals(Str(invoice, "document_type"), "CREDIT_NOTE", StringComparison.OrdinalIgnoreCase);
+            var supplierName = Str(invoice, "supplier_name");
+            var rows = new List<RequestAccountingRow>();
+            foreach (var acc in accounts)
+            {
+                var account = Obj(acc, "account");
+                var tax = Obj(acc, "tax_code");
+                var proj = Obj(acc, "project");
+                var costCenter = DimensionValue(acc, "kostenstelle", "cost center", "cost centre")
+                                 ?? Str(proj, "project_number") ?? Str(invoice, "project_number");
+                var cols = new List<RequestAccountingValue>();
+                foreach (var f in table.Fields)
+                {
+                    var n = Normalize(f.Name);
+                    string val = null;
+                    if (n.Contains("gegenkonto")) val = null;
+                    else if (n.Contains("kontobez")) val = Str(account, "title");
+                    else if (n.Contains("konto")) val = Str(account, "number");
+                    else if (n.Contains("kostenstelle") || n == "kst") val = costCenter;
+                    else if (n.Contains("projekt")) val = Str(proj, "project_number");
+                    else if (n.Contains("steuerkenn") || n.Contains("steuerschl")) val = Str(tax, "number");
+                    else if (n.Contains("steuersatz")) val = FormatAmount(Num(tax, "rate"));
+                    else if (n.Contains("steuerbetrag") || n.Contains("mwst")) val = FormatAmount(Num(acc, "tax_amount"));
+                    else if (n.Contains("netto")) val = FormatAmount(Num(acc, "net_amount"));
+                    else if (n.Contains("brutto") || n.Contains("betrag")) val = FormatAmount(Num(acc, "gross_amount"));
+                    else if (n.Contains("sollhaben")) val = SollHaben(Str(acc, "account_type"), isCredit);
+                    else if (n.Contains("buchungstext") || n.Contains("text")) val = BookingText(acc, supplierName, Str(invoice, "invoice_number"));
+                    else if (n.Contains("menge")) val = FormatAmount(Num(acc, "quantity"));
+                    if (!string.IsNullOrEmpty(val)) cols.Add(new RequestAccountingValue { FieldID = f.ID, Value = val });
+                }
+                rows.Add(new RequestAccountingRow { Columns = cols.ToArray() });
+            }
+
+            client.SaveAccountingTable(ref loginData, new RequestAccountingTable { DocumentID = docId, Rows = rows.ToArray() });
+            Console.WriteLine("    Wrote " + rows.Count + " account row(s) to the MetaSonic accounting table.");
+        }
+
+        // =====================================================================
+        // MetaSonic doc class & field resolution
+        // =====================================================================
+        private static ResponseDocClass ResolveBookingDocClass(ScanviewWebserviceClient client, ref LoginData loginData)
+        {
+            var id = Cfg("METASONIC_BOOKING_DOC_CLASS_ID", "");
+            if (string.IsNullOrEmpty(id))
+            {
+                var name = Normalize(Cfg("METASONIC_BOOKING_DOC_CLASS_NAME", "Buchungen sonstige"));
+                var stack = new Stack<ResponseDocClass>(client.GetDocClasses(ref loginData, true, false, true) ?? new ResponseDocClass[0]);
+                while (stack.Count > 0)
+                {
+                    var dc = stack.Pop();
+                    if (dc == null) continue;
+                    if (Normalize(dc.Name) == name) { id = dc.ID; break; }
+                    if (dc.ChildClassList != null) foreach (var c in dc.ChildClassList) stack.Push(c);
+                }
+                if (string.IsNullOrEmpty(id)) return null;
+            }
+
+            return client.GetDocClassWithFieldProperties(ref loginData, id);
+        }
+
+        /// <summary>Maps logical keys to MetaSonic qualifier IDs: explicit BRZ_BOOKING_FIELD_&lt;KEY&gt; first, then by label.</summary>
+        internal static Dictionary<string, string> ResolveFieldIds(ResponseDocClass docClass)
+        {
+            var byName = new Dictionary<string, string>();
+            if (docClass != null && docClass.FieldList != null)
+            {
+                foreach (var f in docClass.FieldList)
+                {
+                    var n = Normalize(f.Name);
+                    if (!string.IsNullOrEmpty(f.ID) && n.Length > 0 && !byName.ContainsKey(n)) byName[n] = f.ID;
+                }
+            }
+
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in FieldLabels)
+            {
+                var explicitId = Cfg("BRZ_BOOKING_FIELD_" + entry[0].ToUpperInvariant(), "");
+                if (!string.IsNullOrEmpty(explicitId)) { map[entry[0]] = explicitId; continue; }
+                for (int i = 1; i < entry.Length; i++)
+                {
+                    string id;
+                    if (byName.TryGetValue(Normalize(entry[i]), out id)) { map[entry[0]] = id; break; }
+                }
+            }
+            return map;
+        }
+
+        internal static List<RequestField> ToRequestFields(
+            Dictionary<string, string> values,
+            Dictionary<string, string> fieldIds,
+            string correlationQualifierId,
+            string correlationValue)
+        {
+            var fields = new Dictionary<string, string>();
+            foreach (var kv in values)
+            {
+                string qid;
+                if (!string.IsNullOrEmpty(kv.Value) && fieldIds.TryGetValue(kv.Key, out qid)) fields[qid] = kv.Value;
+            }
+            if (!string.IsNullOrEmpty(correlationQualifierId) && !string.IsNullOrEmpty(correlationValue))
+            {
+                fields[correlationQualifierId] = correlationValue;
+            }
+            return fields.Select(kv => new RequestField { ID = kv.Key, Value = kv.Value }).ToList();
+        }
+
+        // =====================================================================
+        // Helpers
+        // =====================================================================
+        private static string CorrelationValue(Dictionary<string, object> inv)
+        {
+            return "comstruct:" + Str(inv, "id");
+        }
+
+        private static string SollHaben(string accountType, bool isCredit)
+        {
+            var soll = Cfg("BRZ_BOOKING_SOLL_VALUE", "S");
+            var haben = Cfg("BRZ_BOOKING_HABEN_VALUE", "H");
+            var debit = !string.Equals(accountType, "CREDIT", StringComparison.OrdinalIgnoreCase);
+            if (isCredit) debit = !debit;
+            return debit ? soll : haben;
+        }
+
+        private static string BookingText(Dictionary<string, object> row, string supplierName, string invoiceNo)
+        {
+            var text = Str(row, "comment");
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                text = ((supplierName ?? "") + " RE " + (invoiceNo ?? "")).Trim();
+            }
+            int max;
+            if (!int.TryParse(Cfg("BRZ_BOOKING_TEXT_MAX_LENGTH", "60"), out max) || max <= 0) max = 60;
+            return text.Length > max ? text.Substring(0, max) : text;
+        }
+
+        private static string DimensionValue(Dictionary<string, object> owner, params string[] labelKeywords)
+        {
+            foreach (var d in List(owner, "invoice_dimension_assignments"))
+            {
+                var label = (Str(Obj(d, "dimension"), "label") ?? "").ToLowerInvariant();
+                if (!labelKeywords.Any(k => label.Contains(k))) continue;
+                var val = Str(d, "text_value") ?? Str(Obj(d, "dimension_option"), "number");
+                if (!string.IsNullOrWhiteSpace(val)) return val.Trim();
+            }
+            return null;
+        }
+
+        private static string Cfg(string key, string defaultVal)
+        {
+            var v = Environment.GetEnvironmentVariable(key);
+            return string.IsNullOrWhiteSpace(v) ? defaultVal : v.Trim();
+        }
+
+        private static void Put(Dictionary<string, string> v, string key, string value)
+        {
+            if (!string.IsNullOrWhiteSpace(value)) v[key] = value.Trim();
+        }
+
+        internal static string Normalize(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return string.Empty;
+            var sb = new StringBuilder();
+            foreach (var ch in s.ToLowerInvariant()
+                         .Replace("ä", "ae").Replace("ö", "oe").Replace("ü", "ue").Replace("ß", "ss"))
+            {
+                if (char.IsLetterOrDigit(ch)) sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        private static string Str(Dictionary<string, object> d, string key)
+        {
+            if (d == null || !d.ContainsKey(key) || d[key] == null) return null;
+            var s = Convert.ToString(d[key], CultureInfo.InvariantCulture);
+            return string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+        }
+
+        private static double? Num(Dictionary<string, object> d, string key)
+        {
+            if (d == null || !d.ContainsKey(key) || d[key] == null) return null;
+            try { return Convert.ToDouble(d[key], CultureInfo.InvariantCulture); }
+            catch { return null; }
+        }
+
+        private static Dictionary<string, object> Obj(Dictionary<string, object> d, string key)
+        {
+            if (d == null || !d.ContainsKey(key)) return null;
+            return d[key] as Dictionary<string, object>;
+        }
+
+        private static List<Dictionary<string, object>> List(Dictionary<string, object> d, string key)
+        {
+            var list = new List<Dictionary<string, object>>();
+            if (d == null || !d.ContainsKey(key)) return list;
+            var e = d[key] as IEnumerable;
+            if (e == null || d[key] is string) return list;
+            foreach (var o in e)
+            {
+                var row = o as Dictionary<string, object>;
+                if (row != null) list.Add(row);
+            }
+            return list;
+        }
+
+        private static DateTime? ParseUtc(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return null;
+            DateTime dt;
+            if (DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out dt)) return dt;
+            return null;
+        }
+
+        private static string FormatDate(string iso)
+        {
+            // Date-only values (yyyy-MM-dd...) are taken verbatim to avoid timezone shifts.
+            if (string.IsNullOrWhiteSpace(iso)) return null;
+            DateTime dt;
+            if (iso.Length >= 10 && DateTime.TryParseExact(iso.Substring(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
+            {
+                return dt.ToString(Cfg("BRZ_BOOKING_DATE_FORMAT", "dd.MM.yyyy"), CultureInfo.InvariantCulture);
+            }
+            return null;
+        }
+
+        private static string FormatAmount(double? value)
+        {
+            return value.HasValue ? value.Value.ToString("0.00", De) : null;
+        }
+
+        private static string SafeFile(string s)
+        {
+            var invalid = Path.GetInvalidFileNameChars();
+            return new string((s ?? "").Select(c => Array.IndexOf(invalid, c) >= 0 || c == ' ' ? '_' : c).ToArray());
+        }
+
+        private static Dictionary<string, string> LoadState(string path)
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (!File.Exists(path)) return map;
+                var root = Json.DeserializeObject(File.ReadAllText(path, Encoding.UTF8)) as Dictionary<string, object>;
+                var booked = root != null && root.ContainsKey("booked") ? root["booked"] as Dictionary<string, object> : null;
+                if (booked != null)
+                {
+                    foreach (var kv in booked) map[kv.Key] = Convert.ToString(kv.Value);
+                }
+            }
+            catch (Exception ex)
+            {
+                // A broken state file must not lead to double bookings.
+                throw new InvalidOperationException("Cannot read booking state file '" + path + "': " + ex.Message);
+            }
+            return map;
+        }
+
+        private static void SaveState(string path, Dictionary<string, string> booked)
+        {
+            var root = new Dictionary<string, object>();
+            root["booked"] = booked;
+            root["updatedAt"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+            File.WriteAllText(path, Json.Serialize(root), Encoding.UTF8);
+        }
+    }
+
+    /// <summary>Shared MetaSonic client/login construction (same settings as the sync worker).</summary>
+    internal static class MetasonicConnection
+    {
+        public static ScanviewWebserviceClient CreateClient()
+        {
+            var binding = new System.ServiceModel.BasicHttpBinding
+            {
+                MaxReceivedMessageSize = 2147483647,
+                MaxBufferSize = 2147483647,
+                SendTimeout = TimeSpan.FromMinutes(5),
+                ReceiveTimeout = TimeSpan.FromMinutes(5),
+                ReaderQuotas = new System.Xml.XmlDictionaryReaderQuotas
+                {
+                    MaxDepth = 32,
+                    MaxStringContentLength = 2147483647,
+                    MaxArrayLength = 2147483647,
+                    MaxBytesPerRead = 2147483647,
+                    MaxNameTableCharCount = 16384
+                }
+            };
+            binding.Security.Mode = System.ServiceModel.BasicHttpSecurityMode.None;
+            return new ScanviewWebserviceClient(binding, new System.ServiceModel.EndpointAddress(DmsEnvironment.MetasonicEndpoint()));
+        }
+
+        public static LoginData CreateLogin()
+        {
+            return new LoginData
+            {
+                AutoLogin = true,
+                NoSession = true,
+                UseSSO = false,
+                Username = DmsEnvironment.MetasonicUser(),
+                Password = DmsEnvironment.MetasonicPassword(),
+                LoginDatabaseName = DmsEnvironment.MetasonicDatabase()
+            };
+        }
+    }
+}
