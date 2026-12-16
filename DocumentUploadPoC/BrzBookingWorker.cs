@@ -243,6 +243,20 @@ namespace MetasonicDocumentUploadPoC
                 var le = Obj(invoice, "legal_entity");
                 Console.WriteLine("    legal_entity: " + (le == null || le.Count == 0 ? "(none)" : string.Join(", ", le.Select(kv => kv.Key + "=" + Convert.ToString(kv.Value, CultureInfo.InvariantCulture)))));
                 var leKeys = invoice.Keys.Where(k => k.IndexOf("legal", StringComparison.OrdinalIgnoreCase) >= 0 || k.IndexOf("company", StringComparison.OrdinalIgnoreCase) >= 0 || k.IndexOf("tenant", StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                foreach (var pk in new[] { "project" })
+                {
+                    var pj = Obj(invoice, pk);
+                    Console.WriteLine("    " + pk + ": " + (pj == null || pj.Count == 0 ? "(none)"
+                        : string.Join(", ", pj.Where(kv => !(kv.Value is Dictionary<string, object>) && !(kv.Value is System.Collections.ICollection))
+                            .Select(kv => kv.Key + "=" + Convert.ToString(kv.Value, CultureInfo.InvariantCulture)))));
+                    if (pj != null)
+                        foreach (var sub in pj.Where(kv => kv.Value is Dictionary<string, object>))
+                            Console.WriteLine("      " + pk + "." + sub.Key + ": " + string.Join(", ", ((Dictionary<string, object>)sub.Value)
+                                .Where(kv => !(kv.Value is Dictionary<string, object>) && !(kv.Value is System.Collections.ICollection))
+                                .Select(kv => kv.Key + "=" + Convert.ToString(kv.Value, CultureInfo.InvariantCulture))));
+                }
+                var rp = Obj(List(invoice, "invoice_accounts").FirstOrDefault(), "project");
+                if (rp != null) Console.WriteLine("    invoice_accounts[0].project: " + string.Join(", ", rp.Where(kv => !(kv.Value is Dictionary<string, object>) && !(kv.Value is System.Collections.ICollection)).Select(kv => kv.Key + "=" + Convert.ToString(kv.Value, CultureInfo.InvariantCulture))));
                 if (leKeys.Count > 0) Console.WriteLine("    invoice company keys: " + string.Join(", ", leKeys.Select(k => k + "=" + Convert.ToString(invoice[k] is Dictionary<string, object> ? "{...}" : invoice[k], CultureInfo.InvariantCulture))));
             }
 
@@ -322,7 +336,9 @@ namespace MetasonicDocumentUploadPoC
             var creditorNo = Str(supplier, "external_id");
             var supplierName = Str(inv, "supplier_name") ?? Str(supplier, "title");
             var betrieb = Str(legal, "number") ?? Str(legal, "external_id") ?? Str(legal, "code")
-                          ?? Str(inv, "legal_entity_number") ?? Cfg("BRZ_BOOKING_BETRIEBSNUMMER", "");
+                          ?? Str(inv, "legal_entity_number")
+                          ?? ProjectCompanyNumber(rowProject) ?? ProjectCompanyNumber(project)
+                          ?? Cfg("BRZ_BOOKING_BETRIEBSNUMMER", "");
             var invoiceDate = ParseUtc(Str(inv, "invoice_date"));
             var isCredit = string.Equals(Str(inv, "document_type"), "CREDIT_NOTE", StringComparison.OrdinalIgnoreCase);
 
@@ -705,6 +721,19 @@ namespace MetasonicDocumentUploadPoC
         {
             var v = Environment.GetEnvironmentVariable(key);
             return string.IsNullOrWhiteSpace(v) ? defaultVal : v.Trim();
+        }
+
+        /// <summary>
+        /// Company number (BRZ Betrieb / Buchungskreis) maintained on the project. BRZ_BOOKING_PROJECT_COMPANY_FIELD
+        /// names the project field explicitly; otherwise common names are tried.
+        /// </summary>
+        private static string ProjectCompanyNumber(Dictionary<string, object> project)
+        {
+            if (project == null) return null;
+            var explicitField = Cfg("BRZ_BOOKING_PROJECT_COMPANY_FIELD", "");
+            if (!string.IsNullOrEmpty(explicitField)) return Str(project, explicitField);
+            return Str(Obj(project, "legal_entity"), "number") ?? Str(project, "legal_entity_number")
+                   ?? Str(project, "booking_circle") ?? Str(project, "company_code") ?? Str(project, "buchungskreis");
         }
 
         /// <summary>Like Cfg, but the value "none" switches a default off (field not written).</summary>
