@@ -123,6 +123,13 @@ namespace MetasonicDocumentUploadPoC
             return Math.Min(500, Math.Max(1, int.TryParse(Env("COMSTRUCT_DMS_LIMIT"), out n) ? n : 50));
         }
 
+        /// <summary>Upper bound for `dms-list` (DMS_LIST_MAX_RESULTS, default 5000). Keep it small on slow DMS servers.</summary>
+        public static int DmsListMaxResults()
+        {
+            int n;
+            return Math.Min(5000, Math.Max(1, int.TryParse(Env("DMS_LIST_MAX_RESULTS"), out n) ? n : 5000));
+        }
+
         public static string PatchPathTemplate()
         {
             return Env("COMSTRUCT_DMS_PATCH_PATH", "/{prefix}/invoices/{id}/external-status");

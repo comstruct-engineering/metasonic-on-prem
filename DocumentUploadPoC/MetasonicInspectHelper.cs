@@ -591,7 +591,7 @@ namespace MetasonicDocumentUploadPoC
 
                 var ops = new RequestSearchOperators
                 {
-                    MaxResults = 5000,
+                    MaxResults = DmsEnvironment.DmsListMaxResults(),
                     OrSearch = true,
                     NoLikeSearch = false,
                     RecursiveDocClassSearch = true
