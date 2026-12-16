@@ -197,14 +197,14 @@ namespace MetasonicDocumentUploadPoC
             var status = Str(invoice, "status");
             if (!string.Equals(status, DmsEnvironment.QueueStatus(), StringComparison.OrdinalIgnoreCase))
             {
-                Console.WriteLine("    Status is '" + status + "', not " + DmsEnvironment.QueueStatus() + " — skipping.");
-                return null;
+                Console.WriteLine("    Status is '" + status + "', not " + DmsEnvironment.QueueStatus() + " — " + (dry ? "a live run would skip it; preview only." : "skipping."));
+                if (!dry) return null;
             }
 
             if (AlreadyWrittenBack(invoice))
             {
-                Console.WriteLine("    Comstruct external_status is '" + Str(invoice, "external_status") + "' — already synced/booked, skipping.");
-                return null;
+                Console.WriteLine("    Comstruct external_status is '" + Str(invoice, "external_status") + "' — already synced/booked, " + (dry ? "a live run would skip it; preview only." : "skipping."));
+                if (!dry) return null;
             }
 
             // Invoices that came from MetaSonic (external_id = original DocID) already have a document that BRZ books from
@@ -213,8 +213,8 @@ namespace MetasonicDocumentUploadPoC
             var originalDocId = Str(invoice, "external_id");
             if (!string.IsNullOrEmpty(originalDocId) && !string.Equals(Cfg("BRZ_BOOKING_ALLOW_WITH_EXTERNAL_ID", "false"), "true", StringComparison.OrdinalIgnoreCase))
             {
-                Console.WriteLine("    Invoice already has a MetaSonic document (external_id=" + originalDocId + ") — skipping to avoid a double booking.");
-                return null;
+                Console.WriteLine("    Invoice already has a MetaSonic document (external_id=" + originalDocId + ") — " + (dry ? "a live run would skip it (double booking); preview only." : "skipping to avoid a double booking."));
+                if (!dry) return null;
             }
 
             var accounts = List(invoice, "invoice_accounts");
@@ -250,6 +250,24 @@ namespace MetasonicDocumentUploadPoC
             if (accounts.Count > 1)
             {
                 Console.WriteLine("    " + accounts.Count + " account rows: header carries row 1, all rows go to the MetaSonic accounting table (Kontierung).");
+            }
+
+            Console.WriteLine("    Kontierung (" + accounts.Count + " row(s)):");
+            var rowIsCredit = string.Equals(Str(invoice, "document_type"), "CREDIT_NOTE", StringComparison.OrdinalIgnoreCase);
+            for (int i = 0; i < accounts.Count; i++)
+            {
+                var acc = accounts[i];
+                var account = Obj(acc, "account");
+                var tax = Obj(acc, "tax_code");
+                var proj = Obj(acc, "project");
+                var kst = DimensionValue(acc, "kostenstelle", "cost center", "cost centre") ?? Str(proj, "project_number") ?? Str(invoice, "project_number");
+                Console.WriteLine("      " + (i + 1) + ". Konto " + Str(account, "number") + " (" + Str(account, "title") + ")"
+                    + " | KSt " + kst
+                    + " | StKz " + Str(tax, "number") + " " + FormatAmount(Num(tax, "rate")) + "%"
+                    + " | Netto " + FormatAmount(Num(acc, "net_amount"))
+                    + " | Brutto " + FormatAmount(Num(acc, "gross_amount"))
+                    + " | S/H " + SollHaben(Str(acc, "account_type"), rowIsCredit)
+                    + " | Text " + BookingText(acc, Str(invoice, "supplier_name"), Str(invoice, "invoice_number")));
             }
 
             if (dry)
