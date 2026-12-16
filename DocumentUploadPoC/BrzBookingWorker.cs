@@ -238,6 +238,14 @@ namespace MetasonicDocumentUploadPoC
                 }
             }
 
+            if (dry)
+            {
+                var le = Obj(invoice, "legal_entity");
+                Console.WriteLine("    legal_entity: " + (le == null || le.Count == 0 ? "(none)" : string.Join(", ", le.Select(kv => kv.Key + "=" + Convert.ToString(kv.Value, CultureInfo.InvariantCulture)))));
+                var leKeys = invoice.Keys.Where(k => k.IndexOf("legal", StringComparison.OrdinalIgnoreCase) >= 0 || k.IndexOf("company", StringComparison.OrdinalIgnoreCase) >= 0 || k.IndexOf("tenant", StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                if (leKeys.Count > 0) Console.WriteLine("    invoice company keys: " + string.Join(", ", leKeys.Select(k => k + "=" + Convert.ToString(invoice[k] is Dictionary<string, object> ? "{...}" : invoice[k], CultureInfo.InvariantCulture))));
+            }
+
             var values = BuildBookingValues(invoice);
             var fields = ToRequestFields(values, fieldIds, corrQual, CorrelationValue(invoice));
 
@@ -313,7 +321,8 @@ namespace MetasonicDocumentUploadPoC
 
             var creditorNo = Str(supplier, "external_id");
             var supplierName = Str(inv, "supplier_name") ?? Str(supplier, "title");
-            var betrieb = Str(legal, "number") ?? Cfg("BRZ_BOOKING_BETRIEBSNUMMER", "");
+            var betrieb = Str(legal, "number") ?? Str(legal, "external_id") ?? Str(legal, "code")
+                          ?? Str(inv, "legal_entity_number") ?? Cfg("BRZ_BOOKING_BETRIEBSNUMMER", "");
             var invoiceDate = ParseUtc(Str(inv, "invoice_date"));
             var isCredit = string.Equals(Str(inv, "document_type"), "CREDIT_NOTE", StringComparison.OrdinalIgnoreCase);
 
