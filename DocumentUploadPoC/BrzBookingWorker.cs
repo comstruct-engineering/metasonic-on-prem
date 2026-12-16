@@ -83,7 +83,8 @@ namespace MetasonicDocumentUploadPoC
             new[] { "Projektkurzname",         "Projektkurzname" },
             new[] { "SkontoBetrag1",           "Skonto Betrag (1)" },
             new[] { "Merkmal",                 "Merkmal" },
-            new[] { "Zahlsperre",              "Zahlsperre" }
+            new[] { "Zahlsperre",              "Zahlsperre" },
+            new[] { "WorkflowStation",         "Workflow-Station" }
         };
 
         public static int Run(string invoiceIdArg)
@@ -335,8 +336,8 @@ namespace MetasonicDocumentUploadPoC
             Put(v, "Betriebsnummer", betrieb);
             Put(v, "Verbuchungsbetrieb", betrieb);
             Put(v, "KstVerbBetrieb", betrieb);
-            Put(v, "Anwendungskuerzel", Cfg("BRZ_BOOKING_ANWENDUNGSKUERZEL", "FI"));
-            Put(v, "Adressart", Cfg("BRZ_BOOKING_ADRESSART", "AD"));
+            Put(v, "Anwendungskuerzel", CfgOpt("BRZ_BOOKING_ANWENDUNGSKUERZEL", "FI"));
+            Put(v, "Adressart", CfgOpt("BRZ_BOOKING_ADRESSART", "AD"));
             Put(v, "Belegkreisnummer", Cfg("BRZ_BOOKING_BELEGKREIS", ""));
             Put(v, "Belegkreisbezeichnung", Cfg("BRZ_BOOKING_BELEGKREIS_BEZEICHNUNG", ""));
             Put(v, "Sammelkontotyp", Cfg("BRZ_BOOKING_SAMMELKONTOTYP", ""));
@@ -354,24 +355,67 @@ namespace MetasonicDocumentUploadPoC
                 Put(v, "Geschaeftsjahr", invoiceDate.Value.Year.ToString(CultureInfo.InvariantCulture) + Cfg("BRZ_BOOKING_GESCHAEFTSJAHR_SUFFIX", "-01"));
                 Put(v, "Periode", string.Format(CultureInfo.InvariantCulture, Cfg("BRZ_BOOKING_PERIOD_FORMAT", "{0:00}-{0:00}"), invoiceDate.Value.Month));
             }
-            Put(v, "Adressnummer", creditorNo);
+            // BRZ_BOOKING_CREDITOR_ID_FIELD: where Comstruct supplier.external_id goes.
+            //   Adressnummer (default): external_id = BRZ address number, Kontonummer from supplier/config.
+            //   Kontonummer: external_id = BRZ creditor (personal) account; Adressnummer only if the supplier carries one.
+            if (string.Equals(Cfg("BRZ_BOOKING_CREDITOR_ID_FIELD", "Adressnummer"), "Kontonummer", StringComparison.OrdinalIgnoreCase))
+            {
+                Put(v, "Kontonummer", creditorNo);
+                Put(v, "Adressnummer", Str(supplier, "address_number"));
+            }
+            else
+            {
+                Put(v, "Adressnummer", creditorNo);
+                Put(v, "Kontonummer", Str(supplier, "account_number") ?? Cfg("BRZ_BOOKING_KREDITOR_KONTO", ""));
+            }
             Put(v, "Adressenbezeichnung", supplierName);
-            Put(v, "Kontonummer", Str(supplier, "account_number") ?? Cfg("BRZ_BOOKING_KREDITOR_KONTO", ""));
             Put(v, "Kontobezeichnung", creditorShort);
-            Put(v, "Gegenkontonummer", Str(rowAccount, "number"));
-            Put(v, "Gegenkontobezeichnung", Str(rowAccount, "title"));
+            var joinRows = string.Equals(Cfg("BRZ_BOOKING_MULTI_ROW", "first"), "join", StringComparison.OrdinalIgnoreCase) && accounts.Count > 1;
+            if (joinRows)
+            {
+                // Split bookings: one document, ';'-separated lists in row order (as BRZ writes them).
+                Put(v, "Gegenkontonummer", JoinRows(accounts, a => Str(Obj(a, "account"), "number")));
+                Put(v, "Gegenkontobezeichnung", JoinRows(accounts, a => Str(Obj(a, "account"), "title")));
+            }
+            else
+            {
+                Put(v, "Gegenkontonummer", Str(rowAccount, "number"));
+                Put(v, "Gegenkontobezeichnung", Str(rowAccount, "title"));
+            }
             Put(v, "SollHaben", CreditorSide(isCredit));
             Put(v, "Betrag", FormatPlain(gross));
             Put(v, "NettoRechnungssumme", FormatPlain(Num(inv, "net_amount")));
-            Put(v, "Steuersatz", FormatAmount(Num(rowTax, "rate")));
+            Put(v, "Steuersatz", joinRows
+                ? JoinRows(accounts, a => FormatAmount(Num(Obj(a, "tax_code"), "rate")), distinct: true)
+                : FormatAmount(Num(rowTax, "rate")));
             Put(v, "Steuerkennzeichen", Str(rowTax, "number"));
-            Put(v, "Kostenstellennummer", costCenterNo);
-            Put(v, "Kostenstellenbezeichnung", projectTitle);
-            Put(v, "Kostenstellenkurzname", projectTitle);
-            Put(v, "Projektnummer", Str(rowProject, "project_number") ?? Str(inv, "project_number"));
-            Put(v, "Projektbezeichnung", projectTitle);
-            Put(v, "Projektkurzname", projectTitle);
-            Put(v, "Buchungstext", BookingText(first, creditorShort, Str(inv, "invoice_number")));
+            if (joinRows)
+            {
+                Func<Dictionary<string, object>, string> rowKst = a => DimensionValue(a, "kostenstelle", "cost center", "cost centre")
+                    ?? Str(Obj(a, "project"), "project_number") ?? Str(inv, "project_number");
+                Func<Dictionary<string, object>, string> rowKstTitle = a => Str(Obj(a, "project"), "title") ?? Str(project, "title");
+                Put(v, "Kostenstellennummer", JoinRows(accounts, rowKst));
+                Put(v, "Kostenstellenbezeichnung", JoinRows(accounts, rowKstTitle));
+                Put(v, "Kostenstellenkurzname", JoinRows(accounts, rowKstTitle));
+            }
+            else
+            {
+                Put(v, "Kostenstellennummer", costCenterNo);
+                Put(v, "Kostenstellenbezeichnung", projectTitle);
+                Put(v, "Kostenstellenkurzname", projectTitle);
+            }
+            // BRZ_BOOKING_WRITE_PROJECT=false when the BRZ Projekt fields hold a different number (e.g. Bauvorhaben)
+            // than the Comstruct project, which then only maps to the cost centre.
+            if (!string.Equals(Cfg("BRZ_BOOKING_WRITE_PROJECT", "true"), "false", StringComparison.OrdinalIgnoreCase))
+            {
+                Put(v, "Projektnummer", Str(rowProject, "project_number") ?? Str(inv, "project_number"));
+                Put(v, "Projektbezeichnung", projectTitle);
+                Put(v, "Projektkurzname", projectTitle);
+            }
+            // BRZ_BOOKING_TEXT_MODE=creditor: Buchungstext = Kontobezeichnung only; default "<Kontobez>, <comment or RE nr>".
+            Put(v, "Buchungstext", string.Equals(Cfg("BRZ_BOOKING_TEXT_MODE", ""), "creditor", StringComparison.OrdinalIgnoreCase)
+                ? creditorShort
+                : BookingText(first, creditorShort, Str(inv, "invoice_number")));
             Put(v, "Waehrung", Str(inv, "currency") ?? "EUR");
             Put(v, "Zahlungsbedingungen", PaymentTermText(term));
             Put(v, "NettoFaelligAm", FormatDate(Str(inv, "due_date")));
@@ -383,8 +427,11 @@ namespace MetasonicDocumentUploadPoC
                 var basis = Num(inv, "discountable_amount") ?? gross;
                 if (basis.HasValue) Put(v, "SkontoBetrag1", FormatPlain(Math.Round(basis.Value * discountRate.Value / 100.0, 2, MidpointRounding.AwayFromZero)));
             }
-            Put(v, "Merkmal", Cfg("BRZ_BOOKING_MERKMAL", "Ohne Merkmale"));
-            Put(v, "Zahlsperre", Cfg("BRZ_BOOKING_ZAHLSPERRE", "Keine Zahlsperre"));
+            Put(v, "Merkmal", CfgOpt("BRZ_BOOKING_MERKMAL", "Ohne Merkmale"));
+            Put(v, "Zahlsperre", CfgOpt("BRZ_BOOKING_ZAHLSPERRE", "Keine Zahlsperre"));
+            // Workflow-Station of a new document; "{betrieb}" = Betriebsnummer. Empty (default): not written.
+            var station = Cfg("BRZ_BOOKING_WORKFLOW_STATION", "");
+            Put(v, "WorkflowStation", station.Replace("{betrieb}", betrieb ?? ""));
             Put(v, "IBAN", Str(inv, "supplier_iban"));
             Put(v, "BIC", Str(inv, "supplier_bic"));
 
@@ -605,7 +652,9 @@ namespace MetasonicDocumentUploadPoC
             var no = Str(term, "number");
             var title = Str(term, "title");
             if (string.IsNullOrEmpty(no)) return title;
-            return string.IsNullOrEmpty(title) ? no : no + "," + title;
+            if (string.IsNullOrEmpty(title)) return no;
+            // BRZ_BOOKING_PAYTERM_FORMAT: {0} = number, {1} = text without a trailing dot. Default "{0},{1}".
+            return string.Format(CultureInfo.InvariantCulture, Cfg("BRZ_BOOKING_PAYTERM_FORMAT", "{0},{1}"), no, title.TrimEnd('.', ' '));
         }
 
         private static string Truncate(string s, int max)
@@ -647,6 +696,20 @@ namespace MetasonicDocumentUploadPoC
         {
             var v = Environment.GetEnvironmentVariable(key);
             return string.IsNullOrWhiteSpace(v) ? defaultVal : v.Trim();
+        }
+
+        /// <summary>Like Cfg, but the value "none" switches a default off (field not written).</summary>
+        private static string CfgOpt(string key, string defaultVal)
+        {
+            var v = Cfg(key, defaultVal);
+            return string.Equals(v, "none", StringComparison.OrdinalIgnoreCase) ? null : v;
+        }
+
+        private static string JoinRows(List<Dictionary<string, object>> rows, Func<Dictionary<string, object>, string> pick, bool distinct = false)
+        {
+            var vals = rows.Select(pick).Select(x => (x ?? string.Empty).Trim()).ToList();
+            if (distinct) vals = vals.Where(x => x.Length > 0).Distinct().ToList();
+            return vals.All(x => x.Length == 0) ? null : string.Join(";", vals);
         }
 
         private static void Put(Dictionary<string, string> v, string key, string value)
@@ -731,7 +794,7 @@ namespace MetasonicDocumentUploadPoC
         {
             if (!value.HasValue) return null;
             var sep = Cfg("BRZ_BOOKING_DECIMAL_SEPARATOR", ".");
-            return value.Value.ToString("0.00", CultureInfo.InvariantCulture).Replace(".", sep);
+            return value.Value.ToString(Cfg("BRZ_BOOKING_AMOUNT_FORMAT", "0.00"), CultureInfo.InvariantCulture).Replace(".", sep);
         }
 
         private static string SafeFile(string s)

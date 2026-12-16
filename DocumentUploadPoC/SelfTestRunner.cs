@@ -112,6 +112,39 @@ namespace MetasonicDocumentUploadPoC
             Assert(BrzBookingWorker.BuildBookingValues(invoice)["SollHaben"] == "S", "Credit note: creditor account on Soll");
             invoice["document_type"] = "INVOICE";
 
+            // Split-booking style: one document, ';'-lists, creditor account from supplier.external_id.
+            var split = json.DeserializeObject(
+                "{\"id\":43,\"invoice_number\":\"RE-8\",\"invoice_date\":\"2026-12-14T00:00:00Z\",\"net_amount\":100,\"total_amount\":119," +
+                "\"supplier_name\":\"Muster Lieferant GmbH\",\"supplier\":{\"external_id\":\"79999\"},\"legal_entity\":{\"number\":\"099999\"}," +
+                "\"payment_term\":{\"number\":\"2\",\"title\":\"14 Tage netto\"}," +
+                "\"invoice_accounts\":[" +
+                "{\"account\":{\"number\":\"4100\",\"title\":\"Material\"},\"tax_code\":{\"number\":\"V19\",\"rate\":19},\"project\":{\"project_number\":\"700001\",\"title\":\"Baustelle A\"}}," +
+                "{\"account\":{\"number\":\"4200\",\"title\":\"Fremdleistung\"},\"tax_code\":{\"number\":\"V19\",\"rate\":19},\"project\":{\"project_number\":\"700002\",\"title\":\"Baustelle B\"}}]}")
+                as Dictionary<string, object>;
+            var envs = new Dictionary<string, string> {
+                { "BRZ_BOOKING_MULTI_ROW", "join" }, { "BRZ_BOOKING_CREDITOR_ID_FIELD", "Kontonummer" },
+                { "BRZ_BOOKING_TEXT_MODE", "creditor" }, { "BRZ_BOOKING_WRITE_PROJECT", "false" },
+                { "BRZ_BOOKING_AMOUNT_FORMAT", "0.##" }, { "BRZ_BOOKING_PAYTERM_FORMAT", "{0}, {1}." },
+                { "BRZ_BOOKING_MERKMAL", "none" }, { "BRZ_BOOKING_ZAHLSPERRE", "Zahlsperre" } };
+            Dictionary<string, string> s2;
+            try
+            {
+                foreach (var e in envs) Environment.SetEnvironmentVariable(e.Key, e.Value, EnvironmentVariableTarget.Process);
+                s2 = BrzBookingWorker.BuildBookingValues(split);
+            }
+            finally
+            {
+                foreach (var e in envs) Environment.SetEnvironmentVariable(e.Key, null, EnvironmentVariableTarget.Process);
+            }
+            Assert(s2["Gegenkontonummer"] == "4100;4200", "Split: Gegenkonto list, got " + s2["Gegenkontonummer"]);
+            Assert(s2["Kostenstellennummer"] == "700001;700002", "Split: KSt list, got " + s2["Kostenstellennummer"]);
+            Assert(s2["Steuersatz"] == "19,00", "Split: distinct tax rates, got " + s2["Steuersatz"]);
+            Assert(s2["Kontonummer"] == "79999" && !s2.ContainsKey("Adressnummer"), "Creditor id goes to Kontonummer");
+            Assert(s2["Buchungstext"] == s2["Kontobezeichnung"], "Text mode creditor");
+            Assert(!s2.ContainsKey("Projektnummer") && !s2.ContainsKey("Merkmal"), "Project fields and Merkmal switched off");
+            Assert(s2["Zahlsperre"] == "Zahlsperre" && s2["Betrag"] == "119" && s2["Zahlungsbedingungen"] == "2, 14 Tage netto.",
+                "Zahlsperre/amount/payment term formats, got " + s2["Betrag"] + " / " + s2["Zahlungsbedingungen"]);
+
             var docClass = new ResponseDocClass
             {
                 ID = "890",
