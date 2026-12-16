@@ -88,9 +88,20 @@ namespace MetasonicDocumentUploadPoC
             new[] { "BetreffAnmerkung",        "Betreff/Anmerkung" }
         };
 
+        // --force: book one explicitly named invoice although a live run would skip it (status, already synced,
+        // external_id). Never applies to batch runs. Meant for test transfers.
+        private static bool _forceSingle;
+
         public static int Run(string invoiceIdArg)
         {
             var dry = DmsEnvironment.DmsWorkerDryRun();
+            _forceSingle = !string.IsNullOrWhiteSpace(invoiceIdArg)
+                           && string.Equals(Cfg("BRZ_BOOKING_FORCE", ""), "true", StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(invoiceIdArg) && string.Equals(Cfg("BRZ_BOOKING_FORCE", ""), "true", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("Refusing: --force only works with a single invoice ID.");
+                return 1;
+            }
             var statePath = Cfg("BRZ_BOOKING_STATE_FILE", ".brz-booking-state.json");
             var booked = LoadState(statePath);
             var singleId = string.IsNullOrWhiteSpace(invoiceIdArg) ? null : invoiceIdArg.Trim();
@@ -199,14 +210,14 @@ namespace MetasonicDocumentUploadPoC
             var status = Str(invoice, "status");
             if (!string.Equals(status, DmsEnvironment.QueueStatus(), StringComparison.OrdinalIgnoreCase))
             {
-                Console.WriteLine("    Status is '" + status + "', not " + DmsEnvironment.QueueStatus() + " — " + (dry ? "a live run would skip it; preview only." : "skipping."));
-                if (!dry) return null;
+                Console.WriteLine("    Status is '" + status + "', not " + DmsEnvironment.QueueStatus() + " — " + (dry ? "a live run would skip it; preview only." : _forceSingle ? "booking anyway (--force)." : "skipping."));
+                if (!dry && !_forceSingle) return null;
             }
 
             if (AlreadyWrittenBack(invoice))
             {
-                Console.WriteLine("    Comstruct external_status is '" + Str(invoice, "external_status") + "' — already synced/booked, " + (dry ? "a live run would skip it; preview only." : "skipping."));
-                if (!dry) return null;
+                Console.WriteLine("    Comstruct external_status is '" + Str(invoice, "external_status") + "' — already synced/booked, " + (dry ? "a live run would skip it; preview only." : _forceSingle ? "booking anyway (--force)." : "skipping."));
+                if (!dry && !_forceSingle) return null;
             }
 
             // Invoices that came from MetaSonic (external_id = original DocID) already have a document that BRZ books from
@@ -215,8 +226,8 @@ namespace MetasonicDocumentUploadPoC
             var originalDocId = Str(invoice, "external_id");
             if (!string.IsNullOrEmpty(originalDocId) && !string.Equals(Cfg("BRZ_BOOKING_ALLOW_WITH_EXTERNAL_ID", "false"), "true", StringComparison.OrdinalIgnoreCase))
             {
-                Console.WriteLine("    Invoice already has a MetaSonic document (external_id=" + originalDocId + ") — " + (dry ? "a live run would skip it (double booking); preview only." : "skipping to avoid a double booking."));
-                if (!dry) return null;
+                Console.WriteLine("    Invoice already has a MetaSonic document (external_id=" + originalDocId + ") — " + (dry ? "a live run would skip it (double booking); preview only." : _forceSingle ? "booking anyway (--force)." : "skipping to avoid a double booking."));
+                if (!dry && !_forceSingle) return null;
             }
 
             var accounts = List(invoice, "invoice_accounts");
@@ -645,6 +656,12 @@ namespace MetasonicDocumentUploadPoC
         /// </summary>
         private static void WriteBack(ComstructApiClient comstruct, string invoiceId, string docId)
         {
+            // BRZ_BOOKING_WRITEBACK=false (test transfers): leave the invoice in Comstruct untouched.
+            if (string.Equals(Cfg("BRZ_BOOKING_WRITEBACK", "true"), "false", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("    Comstruct write-back disabled (BRZ_BOOKING_WRITEBACK=false) — invoice " + invoiceId + " left unchanged.");
+                return;
+            }
             var status = Cfg("BRZ_BOOKING_WRITEBACK_STATUS", DmsEnvironment.ProcessedExternalStatus());
             try
             {

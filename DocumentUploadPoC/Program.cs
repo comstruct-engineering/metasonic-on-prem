@@ -29,6 +29,11 @@ namespace MetasonicDocumentUploadPoC
                     {
                         Environment.SetEnvironmentVariable("DMS_WORKER_DRY_RUN", "false", EnvironmentVariableTarget.Process);
                     }
+                    else if (string.Equals(a, "--force", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // brz-booking only, and only together with a single invoice ID (checked in BrzBookingWorker).
+                        Environment.SetEnvironmentVariable("BRZ_BOOKING_FORCE", "true", EnvironmentVariableTarget.Process);
+                    }
                     else if (string.Equals(a, "--rebuild", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(a, "rebuild", StringComparison.OrdinalIgnoreCase))
                     {
