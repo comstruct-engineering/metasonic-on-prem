@@ -84,7 +84,8 @@ namespace MetasonicDocumentUploadPoC
             new[] { "SkontoBetrag1",           "Skonto Betrag (1)" },
             new[] { "Merkmal",                 "Merkmal" },
             new[] { "Zahlsperre",              "Zahlsperre" },
-            new[] { "WorkflowStation",         "Workflow-Station" }
+            new[] { "WorkflowStation",         "Workflow-Station" },
+            new[] { "BetreffAnmerkung",        "Betreff/Anmerkung" }
         };
 
         public static int Run(string invoiceIdArg)
@@ -459,6 +460,18 @@ namespace MetasonicDocumentUploadPoC
             Put(v, "WorkflowStation", station.Replace("{betrieb}", betrieb ?? ""));
             Put(v, "IBAN", Str(inv, "supplier_iban"));
             Put(v, "BIC", Str(inv, "supplier_bic"));
+
+            // BRZ_BOOKING_TEST_MARKER (e.g. "TEST - NICHT BUCHEN"): marks test documents in Betreff/Anmerkung
+            // and at the start of Buchungstext, so accounting sees it in MetaSonic and in BRZ.
+            var marker = Cfg("BRZ_BOOKING_TEST_MARKER", "");
+            if (!string.IsNullOrEmpty(marker))
+            {
+                Put(v, "BetreffAnmerkung", marker);
+                string text;
+                v.TryGetValue("Buchungstext", out text);
+                var marked = string.IsNullOrEmpty(text) ? marker : marker + " " + text;
+                Put(v, "Buchungstext", marked.Length > 60 ? marked.Substring(0, 60) : marked);
+            }
 
             // Fixed values for this customer: BRZ_BOOKING_STATIC_FIELDS=Belegstatus=Erfasst;Buchungsart=ER
             foreach (var pair in Cfg("BRZ_BOOKING_STATIC_FIELDS", "").Split(';'))

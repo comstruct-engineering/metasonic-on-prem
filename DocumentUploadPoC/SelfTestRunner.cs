@@ -125,7 +125,8 @@ namespace MetasonicDocumentUploadPoC
                 { "BRZ_BOOKING_MULTI_ROW", "join" }, { "BRZ_BOOKING_CREDITOR_ID_FIELD", "Kontonummer" },
                 { "BRZ_BOOKING_TEXT_MODE", "creditor" }, { "BRZ_BOOKING_WRITE_PROJECT", "false" },
                 { "BRZ_BOOKING_AMOUNT_FORMAT", "0.##" }, { "BRZ_BOOKING_PAYTERM_FORMAT", "{0}, {1}." },
-                { "BRZ_BOOKING_MERKMAL", "none" }, { "BRZ_BOOKING_ZAHLSPERRE", "Zahlsperre" } };
+                { "BRZ_BOOKING_MERKMAL", "none" }, { "BRZ_BOOKING_ZAHLSPERRE", "Zahlsperre" },
+                { "BRZ_BOOKING_TEST_MARKER", "TEST - NICHT BUCHEN" } };
             Dictionary<string, string> s2;
             try
             {
@@ -140,7 +141,8 @@ namespace MetasonicDocumentUploadPoC
             Assert(s2["Kostenstellennummer"] == "700001;700002", "Split: KSt list, got " + s2["Kostenstellennummer"]);
             Assert(s2["Steuersatz"] == "19,00", "Split: distinct tax rates, got " + s2["Steuersatz"]);
             Assert(s2["Kontonummer"] == "79999" && !s2.ContainsKey("Adressnummer"), "Creditor id goes to Kontonummer");
-            Assert(s2["Buchungstext"] == s2["Kontobezeichnung"], "Text mode creditor");
+            Assert(s2["Buchungstext"] == "TEST - NICHT BUCHEN " + s2["Kontobezeichnung"], "Text mode creditor + test marker, got " + s2["Buchungstext"]);
+            Assert(s2["BetreffAnmerkung"] == "TEST - NICHT BUCHEN", "Test marker in Betreff/Anmerkung");
             Assert(!s2.ContainsKey("Projektnummer") && !s2.ContainsKey("Merkmal"), "Project fields and Merkmal switched off");
             Assert(s2["Zahlsperre"] == "Zahlsperre" && s2["Betrag"] == "119" && s2["Zahlungsbedingungen"] == "2, 14 Tage netto.",
                 "Zahlsperre/amount/payment term formats, got " + s2["Betrag"] + " / " + s2["Zahlungsbedingungen"]);
