@@ -5,7 +5,10 @@
 param(
     [string]$ConfigClassId = '90000022',
     [int]$MaxDocs = 30,
-    [switch]$SkipWorkflowDoc
+    [switch]$SkipWorkflowDoc,
+    [switch]$SkipConfig,
+    [string]$MailId = '',
+    [int]$WorkflowId = 0
 )
 $ErrorActionPreference = 'Stop'
 $here = (Get-Location).Path
@@ -36,16 +39,16 @@ function Walk($classes) {
 }
 Walk ($client.GetDocClasses([ref]$ld, $true, $false, $false))
 
-function Show-Doc($d) {
-    Write-Host ("--- Doc " + $d.ID + " | Class " + $d.DocClassID + " (" + $classNames[$d.DocClassID] + ") | InWorkflow=" + $d.InWorkflow + " Done=" + $d.InWorkflowDone + " | created " + $d.CreationDate + " by " + $d.CreatorName)
+XX + $d.InWorkflow + " Done=" + $d.InWorkflowDone + " | created " + $d.CreationDate + " by " + $d.CreatorName)
     foreach ($f in @($d.FieldList)) {
         if ($f -and -not [string]::IsNullOrWhiteSpace($f.Value)) {
-            $n = $f.Name; if (-not $n) { $n = $names[$f.ID] }
+            $n = $f.Name; if (-not $n -and $f.ID) { $n = $names[[string]$f.ID] }
             Write-Host ("    " + $f.ID + "  " + $n + " = " + $f.Value)
         }
     }
 }
 
+if (-not $SkipConfig) {
 Write-Host ("=== Documents in class " + $ConfigClassId + " (" + $classNames[$ConfigClassId] + ") ===")
 $ops = New-Object ($ns + 'RequestSearchOperators')
 $ops.MaxResults = $MaxDocs
@@ -55,8 +58,15 @@ $empty = [Array]::CreateInstance($asm.GetType($ns + 'RequestField'), 0)
 $docs = @($client.Search([ref]$ld, $ConfigClassId, '', '', $empty, $ops, $false, $false, $false))
 Write-Host ("Found " + $docs.Count)
 foreach ($d in $docs) { Show-Doc $d }
+}
 
-if (-not $SkipWorkflowDoc) {
+if ($MailId) {
+    Write-Host ("=== Documents of workflow mail " + $MailId + " ===")
+    $wd = @($client.GetMailDocuments([ref]$ld, $MailId, $false, $false, $false, $true, $false, $WorkflowId, $null, $null))
+    Write-Host ("Found " + $wd.Count)
+    foreach ($d in $wd) { Show-Doc $d }
+}
+elseif (-not $SkipWorkflowDoc) {
     Write-Host ""
     Write-Host "=== Newest system workflow mail and its document ==="
     $mails = @($client.GetOutboxMails([ref]$ld, $false) | Where-Object { $_.IsWorkflowMail })
