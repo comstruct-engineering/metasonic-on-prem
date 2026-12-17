@@ -39,7 +39,10 @@ function Walk($classes) {
 }
 Walk ($client.GetDocClasses([ref]$ld, $true, $false, $false))
 
-XX + $d.InWorkflow + " Done=" + $d.InWorkflowDone + " | created " + $d.CreationDate + " by " + $d.CreatorName)
+function Show-Doc($d) {
+    if ($null -eq $d) { return }
+    $cn = ''; if ($d.DocClassID) { $cn = $classNames[[string]$d.DocClassID] }
+    Write-Host ("--- Doc " + $d.ID + " | Class " + $d.DocClassID + " (" + $cn + ") | InWorkflow=" + $d.InWorkflow + " Done=" + $d.InWorkflowDone + " | created " + $d.CreationDate + " by " + $d.CreatorName)
     foreach ($f in @($d.FieldList)) {
         if ($f -and -not [string]::IsNullOrWhiteSpace($f.Value)) {
             $n = $f.Name; if (-not $n -and $f.ID) { $n = $names[[string]$f.ID] }
