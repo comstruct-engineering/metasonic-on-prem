@@ -310,6 +310,10 @@ namespace MetasonicDocumentUploadPoC
             {
                 Console.WriteLine("    [dry-run] Would create booking document in DocClass " + docClassId + " with stamped PDF"
                     + (AttachOriginal() ? " + original PDF (2nd file)." : "."));
+                if (WorkflowStart())
+                {
+                    Console.WriteLine("    [dry-run] Would call AfterDocumentSaveComplete and check the workflow state (BRZ_BOOKING_WORKFLOW_START=true).");
+                }
                 return "dry-run";
             }
 
@@ -348,6 +352,7 @@ namespace MetasonicDocumentUploadPoC
             }
 
             WriteAccountingTable(client, ref loginData, doc.ID, invoice, accounts);
+            NotifySaveComplete(client, ref loginData, doc.ID);
             WriteBack(comstruct, invoiceId, doc.ID);
             return doc.ID;
         }
@@ -695,6 +700,49 @@ namespace MetasonicDocumentUploadPoC
         /// new MetaSonic DocID in BRZ_BOOKING_WRITEBACK_ID_FIELD (best effort; empty value disables it).
         /// The local state file stays the primary guard; a failed write-back is logged, never retried as a new booking.
         /// </summary>
+        private static bool WorkflowStart()
+        {
+            return string.Equals(Cfg("BRZ_BOOKING_WORKFLOW_START", "false"), "true", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// BRZ_BOOKING_WORKFLOW_START=true: tells MetaSonic that the new document is complete
+        /// (AfterDocumentSaveComplete, as the MetaSonic client does after saving) so that server-side rules
+        /// can start the approval workflow, then logs whether the document is in a workflow.
+        /// The webservice has no call that starts a workflow itself. Never fails the booking.
+        /// </summary>
+        private static void NotifySaveComplete(ScanviewWebserviceClient client, ref LoginData loginData, string docId)
+        {
+            if (!WorkflowStart())
+            {
+                return;
+            }
+            try
+            {
+                client.AfterDocumentSaveComplete(ref loginData, docId);
+                Console.WriteLine("    AfterDocumentSaveComplete sent for " + docId + ".");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("    WARNING: AfterDocumentSaveComplete failed: " + ex.Message);
+                return;
+            }
+            try
+            {
+                int waitMs;
+                if (!int.TryParse(Cfg("BRZ_BOOKING_WORKFLOW_CHECK_DELAY_MS", "3000"), out waitMs) || waitMs < 0) waitMs = 3000;
+                System.Threading.Thread.Sleep(Math.Min(waitMs, 30000));
+                var inWorkflow = client.GetWorkflowState(ref loginData, docId);
+                Console.WriteLine(inWorkflow
+                    ? "    Workflow: document " + docId + " is in a workflow."
+                    : "    Workflow: document " + docId + " is NOT in a workflow (no server rule matched yet).");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("    WARNING: workflow state not readable: " + ex.Message);
+            }
+        }
+
         private static bool AttachOriginal()
         {
             return string.Equals(Cfg("BRZ_BOOKING_ATTACH_ORIGINAL", "false"), "true", StringComparison.OrdinalIgnoreCase);
