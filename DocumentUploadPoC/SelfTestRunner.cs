@@ -126,7 +126,7 @@ namespace MetasonicDocumentUploadPoC
                 { "BRZ_BOOKING_TEXT_MODE", "creditor" }, { "BRZ_BOOKING_WRITE_PROJECT", "false" },
                 { "BRZ_BOOKING_AMOUNT_FORMAT", "0.##" }, { "BRZ_BOOKING_PAYTERM_FORMAT", "{0}, {1}." },
                 { "BRZ_BOOKING_MERKMAL", "none" }, { "BRZ_BOOKING_ZAHLSPERRE", "Zahlsperre" },
-                { "BRZ_BOOKING_TEST_MARKER", "TEST - NICHT BUCHEN" } };
+                { "BRZ_BOOKING_TEST_MARKER", "TEST - NICHT BUCHEN" }, { "BRZ_BOOKING_DUE_FROM", "invoice_date" } };
             Dictionary<string, string> s2;
             try
             {
@@ -143,6 +143,8 @@ namespace MetasonicDocumentUploadPoC
             Assert(s2["Kontonummer"] == "79999" && !s2.ContainsKey("Adressnummer"), "Creditor id goes to Kontonummer");
             Assert(s2["Buchungstext"] == "TEST - NICHT BUCHEN " + s2["Kontobezeichnung"], "Text mode creditor + test marker, got " + s2["Buchungstext"]);
             Assert(s2["BetreffAnmerkung"] == "TEST - NICHT BUCHEN", "Test marker in Betreff/Anmerkung");
+            Assert(s2["NettoFaelligAm"] == "28.12.2026", "Due = invoice date + 14 days, got " + s2["NettoFaelligAm"]);
+            Assert(s2["SkontoBetrag1"] == "0", "Skonto Betrag 0 without discount, got " + s2["SkontoBetrag1"]);
             Assert(!s2.ContainsKey("Projektnummer") && !s2.ContainsKey("Merkmal"), "Project fields and Merkmal switched off");
             Assert(s2["Zahlsperre"] == "Zahlsperre" && s2["Betrag"] == "119" && s2["Zahlungsbedingungen"] == "2, 14 Tage netto.",
                 "Zahlsperre/amount/payment term formats, got " + s2["Betrag"] + " / " + s2["Zahlungsbedingungen"]);

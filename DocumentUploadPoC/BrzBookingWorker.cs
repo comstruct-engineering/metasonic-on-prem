@@ -85,7 +85,8 @@ namespace MetasonicDocumentUploadPoC
             new[] { "Merkmal",                 "Merkmal" },
             new[] { "Zahlsperre",              "Zahlsperre" },
             new[] { "WorkflowStation",         "Workflow-Station" },
-            new[] { "BetreffAnmerkung",        "Betreff/Anmerkung" }
+            new[] { "BetreffAnmerkung",        "Betreff/Anmerkung" },
+            new[] { "Betriebsbezeichnung",     "Betriebsbezeichnung" }
         };
 
         // --force: book one explicitly named invoice although a live run would skip it (status, already synced,
@@ -307,7 +308,8 @@ namespace MetasonicDocumentUploadPoC
 
             if (dry)
             {
-                Console.WriteLine("    [dry-run] Would create booking document in DocClass " + docClassId + " with stamped PDF.");
+                Console.WriteLine("    [dry-run] Would create booking document in DocClass " + docClassId + " with stamped PDF"
+                    + (AttachOriginal() ? " + original PDF (2nd file)." : "."));
                 return "dry-run";
             }
 
@@ -325,6 +327,25 @@ namespace MetasonicDocumentUploadPoC
                 throw new InvalidOperationException("MetaSonic SaveDocument returned no document ID.");
             }
             Console.WriteLine("    Created booking document " + doc.ID + " ('" + fileName + "').");
+
+            // BRZ_BOOKING_ATTACH_ORIGINAL=true: 2nd file = invoice without stamp and notes (1st file stays the stamped one).
+            if (AttachOriginal())
+            {
+                try
+                {
+                    var original = comstruct.DownloadInvoicePdf(invoiceId, false, false);
+                    if (original != null && original.Item1 != null && original.Item1.Length > 0)
+                    {
+                        var origName = SafeFile(string.IsNullOrEmpty(invoiceNo) ? invoiceId : invoiceNo) + ".pdf";
+                        MetasonicUploadHelper.AppendDocumentPdfItem(client, ref loginData, doc.ID, MetasonicUploadHelper.EnsurePdfBytes(original.Item1), origName, placeFirst: false);
+                        Console.WriteLine("    Attached original PDF ('" + origName + "') as 2nd file.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("    WARNING: original PDF not attached: " + ex.Message);
+                }
+            }
 
             WriteAccountingTable(client, ref loginData, doc.ID, invoice, accounts);
             WriteBack(comstruct, invoiceId, doc.ID);
@@ -346,7 +367,10 @@ namespace MetasonicDocumentUploadPoC
             var rowTax = Obj(first, "tax_code");
 
             var creditorNo = Str(supplier, "external_id");
-            var supplierName = Str(inv, "supplier_name") ?? Str(supplier, "title");
+            // BRZ_BOOKING_SUPPLIER_NAME=master: creditor name from the supplier master (as in BRZ), else from the invoice.
+            var supplierName = string.Equals(Cfg("BRZ_BOOKING_SUPPLIER_NAME", "invoice"), "master", StringComparison.OrdinalIgnoreCase)
+                ? (Str(supplier, "title") ?? Str(inv, "supplier_name"))
+                : (Str(inv, "supplier_name") ?? Str(supplier, "title"));
             var betrieb = Str(legal, "number") ?? Str(legal, "external_id") ?? Str(legal, "code")
                           ?? Str(inv, "legal_entity_number")
                           ?? ProjectCompanyNumber(rowProject) ?? ProjectCompanyNumber(project)
@@ -371,6 +395,8 @@ namespace MetasonicDocumentUploadPoC
             var discountRate = Num(inv, "discount_rate") ?? Num(term, "discount_rate1");
 
             Put(v, "Betriebsnummer", betrieb);
+            Put(v, "Betriebsbezeichnung", Str(legal, "title") ?? Str(legal, "name")
+                ?? Str(Obj(rowProject, "legal_entity"), "title") ?? Str(Obj(project, "legal_entity"), "title"));
             Put(v, "Verbuchungsbetrieb", betrieb);
             Put(v, "KstVerbBetrieb", betrieb);
             Put(v, "Anwendungskuerzel", CfgOpt("BRZ_BOOKING_ANWENDUNGSKUERZEL", "FI"));
@@ -455,7 +481,18 @@ namespace MetasonicDocumentUploadPoC
                 : BookingText(first, creditorShort, Str(inv, "invoice_number")));
             Put(v, "Waehrung", Str(inv, "currency") ?? "EUR");
             Put(v, "Zahlungsbedingungen", PaymentTermText(term));
-            Put(v, "NettoFaelligAm", FormatDate(Str(inv, "due_date")));
+            // BRZ_BOOKING_DUE_FROM=invoice_date: Netto fällig am = Rechnungsdatum + days of the payment term
+            // (as BRZ computes it); default: due_date from Comstruct.
+            var termDays = TermNetDays(term);
+            if (string.Equals(Cfg("BRZ_BOOKING_DUE_FROM", ""), "invoice_date", StringComparison.OrdinalIgnoreCase)
+                && invoiceDate.HasValue && termDays.HasValue)
+            {
+                Put(v, "NettoFaelligAm", invoiceDate.Value.AddDays(termDays.Value).ToString(Cfg("BRZ_BOOKING_DATE_FORMAT", "dd.MM.yyyy"), CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                Put(v, "NettoFaelligAm", FormatDate(Str(inv, "due_date")));
+            }
             Put(v, "SkontoProzente1", FormatPlain(discountRate));
             Put(v, "FaelligAm1", FormatDate(Str(inv, "discount_date")));
             Put(v, "SkontierfaehigerBetrag", FormatPlain(Num(inv, "discountable_amount") ?? gross));
@@ -463,6 +500,10 @@ namespace MetasonicDocumentUploadPoC
             {
                 var basis = Num(inv, "discountable_amount") ?? gross;
                 if (basis.HasValue) Put(v, "SkontoBetrag1", FormatPlain(Math.Round(basis.Value * discountRate.Value / 100.0, 2, MidpointRounding.AwayFromZero)));
+            }
+            else
+            {
+                Put(v, "SkontoBetrag1", FormatPlain(0));
             }
             Put(v, "Merkmal", CfgOpt("BRZ_BOOKING_MERKMAL", "Ohne Merkmale"));
             Put(v, "Zahlsperre", CfgOpt("BRZ_BOOKING_ZAHLSPERRE", "Keine Zahlsperre"));
@@ -654,6 +695,11 @@ namespace MetasonicDocumentUploadPoC
         /// new MetaSonic DocID in BRZ_BOOKING_WRITEBACK_ID_FIELD (best effort; empty value disables it).
         /// The local state file stays the primary guard; a failed write-back is logged, never retried as a new booking.
         /// </summary>
+        private static bool AttachOriginal()
+        {
+            return string.Equals(Cfg("BRZ_BOOKING_ATTACH_ORIGINAL", "false"), "true", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static void WriteBack(ComstructApiClient comstruct, string invoiceId, string docId)
         {
             // BRZ_BOOKING_WRITEBACK=false (test transfers): leave the invoice in Comstruct untouched.
@@ -764,6 +810,19 @@ namespace MetasonicDocumentUploadPoC
             if (!string.IsNullOrEmpty(explicitField)) return Str(project, explicitField);
             return Str(Obj(project, "legal_entity"), "number") ?? Str(project, "legal_entity_number")
                    ?? Str(project, "booking_circle") ?? Str(project, "company_code") ?? Str(project, "buchungskreis");
+        }
+
+        /// <summary>Net days of a payment term: numeric field if present, else the number before "Tage"/"days" in its title.</summary>
+        private static int? TermNetDays(Dictionary<string, object> term)
+        {
+            if (term == null) return null;
+            var n = Num(term, "net_days") ?? Num(term, "days") ?? Num(term, "due_days") ?? Num(term, "payment_days");
+            if (n.HasValue) return (int)n.Value;
+            var title = Str(term, "title") ?? string.Empty;
+            var m = System.Text.RegularExpressions.Regex.Match(title, @"(\d+)\s*(Tage|Tagen|days)\s*(netto|net)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!m.Success) m = System.Text.RegularExpressions.Regex.Match(title, @"(\d+)\s*(Tage|Tagen|days)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            int d;
+            return m.Success && int.TryParse(m.Groups[1].Value, out d) ? d : (int?)null;
         }
 
         /// <summary>Like Cfg, but the value "none" switches a default off (field not written).</summary>

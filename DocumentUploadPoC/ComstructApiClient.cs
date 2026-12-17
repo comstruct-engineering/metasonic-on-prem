@@ -279,14 +279,20 @@ namespace MetasonicDocumentUploadPoC
         /// </summary>
         public Tuple<byte[], string> DownloadInvoicePdf(string invoiceId)
         {
+            return DownloadInvoicePdf(invoiceId, DmsEnvironment.PdfOverlay(), DmsEnvironment.PdfAnnotations());
+        }
+
+        /// <summary>Invoice PDF with or without the Comstruct check stamp (overlay) and notes (annotations).</summary>
+        public Tuple<byte[], string> DownloadInvoicePdf(string invoiceId, bool overlay, bool annotations)
+        {
             var baseUrl = DmsEnvironment.ComstructBaseUrl();
             var queryParts = new List<string>();
-            if (DmsEnvironment.PdfAnnotations())
+            if (annotations)
             {
                 queryParts.Add("annotations=true");
             }
 
-            if (DmsEnvironment.PdfOverlay())
+            if (overlay)
             {
                 queryParts.Add("overlay=true");
             }
