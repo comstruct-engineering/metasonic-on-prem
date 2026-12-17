@@ -29,8 +29,8 @@ if (Test-Path $exe) {
         [System.ServiceModel.BasicHttpSecurityMode]::None,
         [System.ServiceModel.HttpClientCredentialType]::None, $null, $null, $null))
     $ld = $helper.GetMethod('Authenticate', $flags).Invoke($null, @($client))
-    Write-Host ("Version: " + $client.Version([ref]$ld))
+    Write-Host ("Version: " + $client.Version())
     Write-Host "FeatureInfo:"
-    foreach ($f in @($client.GetFeatureInfo([ref]$ld))) { Write-Host ("  " + $f.Key + " = " + $f.Value) }
+    foreach ($f in @($client.GetFeatureInfo())) { Write-Host ("  " + $f.Key + " = " + $f.Value) }
     try { $client.Close() } catch { $client.Abort() }
 }
